@@ -5,6 +5,9 @@ __pycache__/
 .DS_Store
 *~
 dist/
+.ruff_cache/
+*.bak
+*.bak-*
 .idea/
 .vscode/
 # Publisher notes — local only (also excluded from make zip)

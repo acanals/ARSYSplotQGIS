@@ -29,10 +29,16 @@ zip:
 		-x '$(PLUGIN_NAME)/.vscode/*' \
 		-x '$(PLUGIN_NAME)/.vscode/**' \
 		-x '$(PLUGIN_NAME)/.cursor/*' \
-		-x '$(PLUGIN_NAME)/.cursor/**'
-	@if unzip -l $(OUT) | grep -E -q '(^|[[:space:]])($(PLUGIN_NAME)/)?(PUBLISH\.md|Makefile|index_ORIGINAL\.html)([[:space:]]|$$)'; then \
+		-x '$(PLUGIN_NAME)/.cursor/**' \
+		-x '$(PLUGIN_NAME)/.ruff_cache/*' \
+		-x '$(PLUGIN_NAME)/.ruff_cache/**' \
+		-x '$(PLUGIN_NAME)/*.bak' \
+		-x '$(PLUGIN_NAME)/*.bak-*' \
+		-x '$(PLUGIN_NAME)/**/*.bak' \
+		-x '$(PLUGIN_NAME)/**/*.bak-*'
+	@if unzip -l $(OUT) | grep -E -q '(^|[[:space:]])($(PLUGIN_NAME)/)?(PUBLISH\.md|Makefile|index_ORIGINAL\.html|\.ruff_cache|.*\.bak)([[:space:]]|$$|/|-)'; then \
 		echo "ERROR: excluded file found inside $(OUT)"; \
-		unzip -l $(OUT) | grep -E 'PUBLISH\.md|Makefile|index_ORIGINAL\.html'; \
+		unzip -l $(OUT) | grep -E 'PUBLISH\.md|Makefile|index_ORIGINAL\.html|\.ruff_cache|\.bak'; \
 		exit 1; \
 	fi
 	rm -f dist/$(PLUGIN_NAME).latest.zip

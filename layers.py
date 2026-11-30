@@ -1545,10 +1545,9 @@ def _line_sym(color, width, head=None, on_opaque_box=False):
         under = QgsSimpleLineSymbolLayer()
         under.setColor(QColor(17, 17, 17, 210))
         under.setWidth(max(0.05, width + _ARROW_ON_BOX_OUTLINE_MM))
-        under.setWidthUnit(1)  # QgsUnitTypes.RenderMillimeters — fallback int
+        under.setWidthUnit(1)  # RenderUnit.RenderMillimeters — fallback int
         with suppress(AttributeError, RuntimeError, TypeError, ValueError):
-            from qgis.core import QgsUnitTypes
-            under.setWidthUnit(QgsUnitTypes.RenderMillimeters)
+            under.setWidthUnit(QgsUnitTypes.RenderUnit.RenderMillimeters)
         with suppress(AttributeError, RuntimeError, TypeError, ValueError):
             under.setPenCapStyle(Qt.PenCapStyle.RoundCap)
             under.setPenJoinStyle(Qt.PenJoinStyle.RoundJoin)
