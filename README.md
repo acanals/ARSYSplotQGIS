@@ -2,9 +2,9 @@
 
 A QGIS 3 plugin that is first of all a **viewer for coordinated excavation records**: each point is a find or measurement with XYZ coordinates from a site. When P2/P3 are available it also draws **vectors**, in the line of a **vector archaeology** concerned with **taphonomic** and **tafo-sedimentary** questions (fabric, preferential orientations, depositional context).
 
-It provides an **independent archaeostratigraphic workspace** with three linked 2D projections — plan (X/Y), longitudinal section (X/Z) and transversal section (Y/Z) — an optional **A–B profile**, and an interactive 3D view.
+It provides an **independent archaeostratigraphic workspace** with three linked 2D projections — plan (X/Y), longitudinal section (X/Z) and transversal section (Y/Z) — optional **refit** remounting chains, an optional **A–B profile**, and an interactive 3D view.
 
-Each 2D projection can show the spatial distribution of **points** and **vectors**, plus **kernel-density** heatmaps and isolines. The 3D view offers another look at the same XYZ dataset.
+Each 2D projection can show the spatial distribution of **points** and **vectors**, plus **kernel-density** heatmaps and isolines, and **refits** from a ``*.refits`` file. The 3D view offers another look at the same XYZ dataset (including projected remountings).
 
 All views share the same data filters and group selection. The plugin operates in its own workspace: it does not add layers to the QGIS map canvas or legend (except when you explicitly use **To QGIS layer** / Profile → To QGIS).
 
@@ -15,7 +15,7 @@ All views share the same data filters and group selection. The plugin operates i
 | Transversal section | Y / Z | Cross-section |
 | 3D | X, Y, Z | Interactive 3D scatter plot |
 
-Filter by **group** and **XYZ range**, **Find** records, cut an **A–B profile**, display **points**, **vectors**, or both, generate **kernel-density heatmaps** with isolines, and export publication-ready **PNG/SVG figures** at a true paper scale.
+Filter by **group** and **XYZ range**, **Find** records, load **refits**, cut an **A–B profile**, display **points**, **vectors**, or both, generate **kernel-density heatmaps** with isolines, and export publication-ready **PNG/SVG figures** at a true paper scale.
 
 **Licence:** [GNU GPL-2.0-or-later](LICENSE)
 
@@ -72,8 +72,9 @@ The ZIP archive must contain a folder named `ARSYSplotQGIS`, with `metadata.txt`
    - **Zoom**: open an enlarged view.
    - **Reset**: restore the initial settings.
 6. Optionally, open **Options → Density** to generate a heatmap from the filtered points (opening the tab engages density and sets **Draw → None**).
-7. Optionally, open **Options → Profile**, pick A then B on Plan, and inspect LONG/TRANS.
-8. Optionally, click **Open 3D view** to explore the same filtered dataset in three dimensions.
+7. Optionally, open **Options → Refits**, load ``data/sample.refits`` (or your own ``*.refits``), and project remounting chains on plan, sections and 3D.
+8. Optionally, open **Options → Profile**, pick A then B on Plan, and inspect LONG/TRANS.
+9. Optionally, click **Open 3D view** to explore the same filtered dataset in three dimensions.
 
 ---
 
@@ -129,6 +130,8 @@ Its fields are:
 - **long**, **large** and **depth** are object dimensions in centimetres on every row, with **long ≥ large ≥ depth**. When a P2→P3 axis exists, **long** follows that length (with a small jitter); otherwise sizes follow the category.
 
 Load it with **Load sample**. Set **Draw** to **Vectors** or **Both** to show the nivell 1 axes. To isolate them, set **Group → Field** to `nivell` and leave only **1** enabled.
+
+Bundled remountings: after the sample is loaded, **Options → Refits → Load…** and choose `data/sample.refits` (same site metres as the CSV).
 
 **Import CSV** also accepts this file: map P1 as the centre and P2/P3 as the vector ends.
 
