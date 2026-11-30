@@ -14,7 +14,7 @@ from qgis.core import (
     QgsScopedProxyProgressTask,
     QgsWkbTypes,
 )
-from qgis.gui import QgsMapCanvas
+from qgis.gui import QgsColorButton, QgsMapCanvas
 from qgis.PyQt.QtCore import QByteArray, QPoint, QRect, QSize, Qt, QTimer
 from qgis.PyQt.QtGui import (
     QBrush,
@@ -72,6 +72,8 @@ from . import importer
 from . import layers as L
 from . import profile as P
 from . import quadre_grid as QG
+from . import refits as R
+from . import settings_store as SStore
 from . import style_file as SF
 from . import view3d
 from .colors_util import css_hex, pick_measure_stroke
@@ -654,24 +656,36 @@ class PointInfoCard(QFrame):
         lay.addWidget(self._lab)
         self._pairs = ()
         self._two_columns = False
+        self._refit_summary = None
         self.apply_theme()
 
-    def _tip_colors(self):
+    def _tip_colors(self, variant="point"):
+        # Refits: green glass + white text in both Dark and Light UI themes.
+        if variant == "refit":
+            return (
+                "rgba(46, 125, 50, 0.78)",
+                "#ffffff",
+                "rgba(165, 214, 167, 0.95)",
+                "#c8e6c9",
+            )
         tip = tooltip_palette()
         ink = tip["ink"]
         muted = "#8a8178" if ink.lower().startswith("#fff") else "#6b645c"
         return tip["bg"], ink, tip["border"], muted
 
-    def apply_theme(self):
-        bg, ink, border, _muted = self._tip_colors()
+    def apply_theme(self, variant="point"):
+        self._variant = variant if variant in ("point", "refit") else "point"
+        bg, ink, border, _muted = self._tip_colors(self._variant)
         pal = QPalette(self.palette())
+        # Palette roles need opaque QColor; sheet carries the translucent fill.
+        pal_bg = QColor("#2e7d32") if self._variant == "refit" else QColor(bg)
         for role in (
             QPalette.ColorRole.Window,
             QPalette.ColorRole.Base,
             QPalette.ColorRole.Button,
             QPalette.ColorRole.ToolTipBase,
         ):
-            pal.setColor(role, QColor(bg))
+            pal.setColor(role, pal_bg)
         for role in (
             QPalette.ColorRole.WindowText,
             QPalette.ColorRole.Text,
@@ -694,12 +708,16 @@ class PointInfoCard(QFrame):
             "  font-size:12px; padding:0;"
             "}" % {"ink": ink}
         )
-        if self._pairs:
+        if getattr(self, "_refit_summary", None):
+            name, n_nodes, points_text = self._refit_summary
+            self.set_refit_summary(name, n_nodes, points_text)
+        elif self._pairs:
             self.set_rows(self._pairs, two_columns=self._two_columns)
 
     def clear(self):
         self._pairs = ()
         self._two_columns = False
+        self._refit_summary = None
         self._lab.clear()
         self.hide()
 
@@ -731,7 +749,11 @@ class PointInfoCard(QFrame):
         """
         self._pairs = tuple(pairs or ())
         self._two_columns = bool(two_columns) and len(self._pairs) > 1
-        _bg, ink, _border, muted = self._tip_colors()
+        self._refit_summary = None
+        _bg, ink, _border, muted = self._tip_colors(
+            getattr(self, "_variant", "point")
+        )
+        self._lab.setWordWrap(False)
         # Key column width from longest label so all labels align.
         keys = [str(k) for k, _v in self._pairs if k]
         key_w = max(64, min(110, max((len(k) * 8 for k in keys), default=64)))
@@ -763,6 +785,69 @@ class PointInfoCard(QFrame):
             '<table cellspacing="0" cellpadding="0" style="background:transparent;'
             'color:%s;border-collapse:collapse;font-size:12px;line-height:1.35;">'
             "%s</table>" % (ink, "".join(rows))
+        )
+        self.setMaximumWidth(max_w)
+        self.setMaximumHeight(16777215)
+        self._lab.setMaximumWidth(max_w - 20)
+        self._lab.adjustSize()
+        self.adjustSize()
+
+    @staticmethod
+    def _refit_points_brackets(points_text):
+        """File ``points`` cell → ``[x,y,z] [x,y,z] / …`` (branches keep ``/``)."""
+        text = str(points_text or "").strip()
+        if not text:
+            return "—"
+        branches = []
+        for chunk in text.split("/"):
+            chunk = chunk.strip()
+            if not chunk:
+                continue
+            pts = []
+            for tok in chunk.split(";"):
+                tok = tok.strip()
+                if tok:
+                    pts.append("[%s]" % tok)
+            if pts:
+                branches.append(" ".join(pts))
+        return " / ".join(branches) if branches else "—"
+
+    def set_refit_summary(self, name, n_nodes, points_text):
+        """Large-info pill for a whole remounting (not one vertex).
+
+        Shows name, element count ``n``, and each vertex as ``[x,y,z]``.
+        """
+        self._pairs = ()
+        self._two_columns = False
+        self._refit_summary = (name, n_nodes, points_text)
+        _bg, ink, _border, muted = self._tip_colors(
+            getattr(self, "_variant", "refit")
+        )
+        title = _point_info_escape(_point_info_cell_text(name))
+        n_txt = _point_info_escape(_point_info_cell_text(n_nodes))
+        pts = _point_info_escape(self._refit_points_brackets(points_text))
+        max_w = 420
+        self._lab.setWordWrap(True)
+        self._lab.setText(
+            '<div style="color:%(ink)s;font-size:12px;line-height:1.4;">'
+            '<div style="font-weight:700;font-size:13px;margin:0 0 6px 0;">'
+            "%(title)s</div>"
+            '<div style="color:%(muted)s;margin:0 0 6px 0;">'
+            "n&nbsp;=&nbsp;"
+            '<span style="color:%(ink)s;font-family:monospace;">%(n)s</span>'
+            "</div>"
+            '<div style="color:%(muted)s;margin:0 0 2px 0;">points</div>'
+            '<div style="color:%(ink)s;font-family:monospace;font-size:11px;'
+            'white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;">'
+            "%(pts)s</div>"
+            "</div>"
+            % {
+                "ink": ink,
+                "muted": muted,
+                "title": title,
+                "n": n_txt,
+                "pts": pts,
+            }
         )
         self.setMaximumWidth(max_w)
         self.setMaximumHeight(16777215)
@@ -1626,8 +1711,7 @@ class PlotPane(QWidget):
             data_h_m = max(0.0, float(world[3] - world[2]))
         reserve_legend = False
         with suppress(AttributeError, RuntimeError, TypeError, ValueError):
-            groups, _gf = self.overlay._legend_entries()
-            reserve_legend = bool(groups)
+            reserve_legend = bool(self.overlay._legend_blocks())
         dlg = E.ExportImageDialog(
             self,
             title=self.title,
@@ -1749,9 +1833,21 @@ class PlotPane(QWidget):
         ink = QColor(PAPER_INK)
 
         dock = self._find_dock()
-        groups, group_field = self.overlay._legend_entries()
+        legend_blocks = []
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            # for_paper: Black→one black "Refit" swatch (not per-name colours).
+            legend_blocks = list(
+                self.overlay._legend_blocks(for_paper=True) or []
+            )
         want_legend = bool(opts.get("show_legend", True))
-        show_groups = bool(groups) and want_legend
+        show_groups = bool(legend_blocks) and want_legend
+        # Flatten for callers that still expect a single item list.
+        groups = []
+        group_field = "Legend"
+        for heading, items in legend_blocks:
+            groups.extend(items)
+            if len(legend_blocks) == 1:
+                group_field = heading
         want_colorbar = bool(
             dock is not None
             and dock.density_on
@@ -1810,6 +1906,7 @@ class PlotPane(QWidget):
                 avail_h_mm=avail_h,
                 paper_w_mm=paper_w_mm,
                 paper_h_mm=paper_h_mm,
+                blocks=legend_blocks,
             )
         extra_r = 0.0
         extra_b = 0.0
@@ -1864,6 +1961,7 @@ class PlotPane(QWidget):
                     avail_h_mm=avail_h,
                     paper_w_mm=paper_w_mm,
                     paper_h_mm=paper_h_mm,
+                    blocks=legend_blocks,
                 )
 
         # Origin of the plot frame on the paper (centred in remaining area).
@@ -1937,11 +2035,23 @@ class PlotPane(QWidget):
         paper_rst = paper_ctr = None
         layers = []
         bar = None
+        refit_paper_styled = False
         try:
             if dock is not None:
                 # Paper uses full slider mm; screen uses a softer factor.
                 dock._apply_point_sizes(for_paper=True)
+                # Black+Dark paints white on canvas; force black ink on paper.
+                if getattr(dock, "refit_layer", None) is not None:
+                    with suppress(
+                        AttributeError, RuntimeError, TypeError, ValueError
+                    ):
+                        dock._apply_refit_style(refresh=False, for_paper=True)
+                        refit_paper_styled = True
+                # Size boxes keep the live Transparent setting on paper too.
                 layers.extend(dock._pane_draw_layers(self))
+                ref = dock._refit_layer_for_pane(self)
+                if ref is not None and ref.featureCount() > 0:
+                    layers.insert(0, ref)
                 if dock.density_on:
                     with _qgis_busy("ARSYSplotQGIS: paper density"):
                         paper_rst, paper_ctr = dock.build_paper_density(
@@ -1980,6 +2090,45 @@ class PlotPane(QWidget):
             painter.fillRect(0, 0, out_w, out_h, paper_bg)
             painter.fillRect(left, top, plot_w, plot_h, plot_bg)
 
+            # Metre grid under map layers so points / vectors / refits stay on top
+            # (PNG and SVG share this path). Axes chrome is painted after the map.
+            z_stretch = 1.0
+            z_step = None
+            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                if self.v_axis == "z" and self.overlay is not None:
+                    z_stretch = float(self.overlay.z_stretch())
+                    z_step = self.overlay.z_step()
+            fmt_h = fmt_v = None
+            show_grid = True
+            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                if self.overlay is not None:
+                    show_grid = bool(self.overlay._show_grid)
+                    fmt_h, fmt_v = self.overlay.axis_formatters()
+            if show_grid:
+                paint_paper_axes(
+                    painter,
+                    left,
+                    top,
+                    right,
+                    bottom,
+                    xmin,
+                    xmax,
+                    ymin,
+                    ymax,
+                    self.h_axis,
+                    self.v_axis,
+                    self.h_label,
+                    self.v_label,
+                    dpi,
+                    z_stretch=z_stretch,
+                    show_grid=True,
+                    fmt_h=fmt_h,
+                    fmt_v=fmt_v,
+                    scale_n=scale_n,
+                    z_step=z_step,
+                    stage="grid",
+                )
+
             y = E.mm_to_px(margin, dpi)
             if title:
                 font = QFont()
@@ -2017,7 +2166,9 @@ class PlotPane(QWidget):
             settings = self.canvas.mapSettings()
             settings.setOutputSize(QSize(plot_w, plot_h))
             settings.setOutputDpi(float(dpi))
-            settings.setBackgroundColor(plot_bg)
+            # Transparent map clear so the metre grid painted under the layers
+            # is not wiped by an opaque plot_bg fill from the renderer.
+            settings.setBackgroundColor(QColor(0, 0, 0, 0))
             settings.setExtent(QgsRectangle(xmin, ymin, xmax, ymax))
             with suppress(AttributeError, RuntimeError, TypeError, ValueError):
                 settings.setLayers(list(layers))
@@ -2046,18 +2197,6 @@ class PlotPane(QWidget):
                 self.canvas.render(painter)
             painter.restore()
 
-            z_stretch = 1.0
-            z_step = None
-            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
-                if self.v_axis == "z" and self.overlay is not None:
-                    z_stretch = float(self.overlay.z_stretch())
-                    z_step = self.overlay.z_step()
-            fmt_h = fmt_v = None
-            show_grid = True
-            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
-                if self.overlay is not None:
-                    show_grid = bool(self.overlay._show_grid)
-                    fmt_h, fmt_v = self.overlay.axis_formatters()
             bar_info = paint_paper_axes(
                 painter,
                 left,
@@ -2074,11 +2213,12 @@ class PlotPane(QWidget):
                 self.v_label,
                 dpi,
                 z_stretch=z_stretch,
-                show_grid=show_grid,
+                show_grid=False,
                 fmt_h=fmt_h,
                 fmt_v=fmt_v,
                 scale_n=scale_n,
                 z_step=z_step,
+                stage="chrome",
             )
             # 1∶N immediately after the scale bar (complementary to the graphic).
             with suppress(AttributeError, RuntimeError, TypeError, ValueError):
@@ -2189,6 +2329,11 @@ class PlotPane(QWidget):
             if dock is not None:
                 with suppress(AttributeError, RuntimeError, TypeError, ValueError):
                     dock._apply_point_sizes(for_paper=False)
+                if refit_paper_styled:
+                    with suppress(
+                        AttributeError, RuntimeError, TypeError, ValueError
+                    ):
+                        dock._apply_refit_style(refresh=True, for_paper=False)
             if paper_rst is not None or paper_ctr is not None:
                 D.release_pair(paper_rst, paper_ctr)
 
@@ -2246,7 +2391,19 @@ class PlotPane(QWidget):
             self.canvas.refresh()
             self.overlay.update()
             return
-        self.canvas.setDestinationCrs(layers[0].crs())
+        # Destination CRS must follow excavation points/vectors — never
+        # refits overlays (paint-order can put them first).
+        crs_layer = None
+        for lyr in layers:
+            prop = str(lyr.customProperty("arsysplotqgis") or "")
+            if prop.startswith("refits") or prop.startswith("size"):
+                continue
+            crs_layer = lyr
+            break
+        if crs_layer is None:
+            crs_layer = layers[0]
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            self.canvas.setDestinationCrs(crs_layer.crs())
         self.canvas.setLayers(list(layers))
         if adaptive or self.canvas.extent().isEmpty():
             srcs = fit_from
@@ -2380,17 +2537,31 @@ class ZoomWindow(QMainWindow):
                     dst.set_z_stretch(src.z_stretch())
                     dst.set_z_step(src.z_step())
 
+        self._refit_btns = {}
+        # Bottom filter strip: one column (groups) or two (groups | refits).
+        self._chips_host = QWidget()
+        chips_host = QHBoxLayout(self._chips_host)
+        chips_host.setContentsMargins(0, 0, 0, 0)
+        chips_host.setSpacing(10)
+
+        self._points_col = QWidget()
+        points_col = QVBoxLayout(self._points_col)
+        points_col.setContentsMargins(0, 0, 0, 0)
+        points_col.setSpacing(4)
         chip_bar = QHBoxLayout()
         chip_bar.setSpacing(6)
-        self.btn_all = QPushButton("All")
-        self.btn_none = QPushButton("None")
-        self.btn_all.setToolTip(L.html_tooltip("Show **every** group."))
-        self.btn_none.setToolTip(L.html_tooltip("Hide **every** group."))
-        self.btn_all.clicked.connect(lambda: self._set_all_groups(True))
-        self.btn_none.clicked.connect(lambda: self._set_all_groups(False))
-        chip_bar.addWidget(self.btn_all)
-        chip_bar.addWidget(self.btn_none)
+        self.chk_group_none = ToggleSwitch("None")
+        self.chk_group_none.setChecked(False)
+        self.chk_group_none.setToolTip(
+            L.html_tooltip(
+                "**None** On — hide every group.",
+                "**None** Off — show every group.",
+            )
+        )
+        self.chk_group_none.toggled.connect(self._on_group_none_toggled)
+        chip_bar.addWidget(self.chk_group_none)
         chip_bar.addStretch(1)
+        points_col.addLayout(chip_bar)
         self.group_wrap = FlowHost()
         self.group_layout = FlowLayout(
             self.group_wrap, margin=0, h_spacing=3, v_spacing=2
@@ -2408,6 +2579,53 @@ class ZoomWindow(QMainWindow):
         self._group_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._group_scroll.setMinimumHeight(28)
         self._group_scroll.setMaximumHeight(160)
+        points_col.addWidget(self._group_scroll, 0)
+        chips_host.addWidget(self._points_col, 1)
+
+        self._refits_col = QWidget()
+        refits_col = QVBoxLayout(self._refits_col)
+        refits_col.setContentsMargins(0, 0, 0, 0)
+        refits_col.setSpacing(4)
+        ref_bar = QHBoxLayout()
+        ref_bar.setSpacing(6)
+        self.btn_zoom_refits_all = QPushButton("All")
+        self.btn_zoom_refits_none = QPushButton("None")
+        self.btn_zoom_refits_all.setToolTip(
+            L.html_tooltip("Show **every** refit.")
+        )
+        self.btn_zoom_refits_none.setToolTip(
+            L.html_tooltip("Hide **every** refit.")
+        )
+        self.btn_zoom_refits_all.clicked.connect(
+            lambda: self._set_all_refits(True)
+        )
+        self.btn_zoom_refits_none.clicked.connect(
+            lambda: self._set_all_refits(False)
+        )
+        ref_bar.addWidget(self.btn_zoom_refits_all)
+        ref_bar.addWidget(self.btn_zoom_refits_none)
+        ref_bar.addStretch(1)
+        refits_col.addLayout(ref_bar)
+        self.refit_wrap = FlowHost()
+        self.refit_layout = FlowLayout(
+            self.refit_wrap, margin=0, h_spacing=3, v_spacing=2
+        )
+        self._refit_scroll = QScrollArea()
+        self._refit_scroll.setObjectName("arsysZoomRefitScroll")
+        self._refit_scroll.setWidgetResizable(True)
+        self._refit_scroll.setWidget(self.refit_wrap)
+        self._refit_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff,
+        )
+        self._refit_scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded,
+        )
+        self._refit_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._refit_scroll.setMinimumHeight(28)
+        self._refit_scroll.setMaximumHeight(160)
+        refits_col.addWidget(self._refit_scroll, 0)
+        chips_host.addWidget(self._refits_col, 1)
+        self._refits_col.hide()
 
         root = QWidget()
         col = QVBoxLayout(root)
@@ -2415,8 +2633,7 @@ class ZoomWindow(QMainWindow):
         col.setSpacing(6)
         col.addLayout(bar)
         col.addWidget(self.pane, 1)
-        col.addLayout(chip_bar)
-        col.addWidget(self._group_scroll, 0)
+        col.addWidget(self._chips_host, 0)
         self.setCentralWidget(root)
         self.apply_theme()
         self.sync_from_dock(rebuild_chips=True)
@@ -2587,8 +2804,26 @@ class ZoomWindow(QMainWindow):
                 self._rebuild_chips()
             else:
                 self._sync_chip_checked()
+            self._sync_group_none_switch()
+            self._update_refit_column()
+            if rebuild_chips or not getattr(self, "_refit_btns", None):
+                self._rebuild_refit_chips()
+            else:
+                self._sync_refit_chip_checked()
         finally:
             self._syncing = False
+
+    def _has_dock_refits(self):
+        dock = self._dock
+        if dock is None:
+            return False
+        return bool(getattr(dock, "_refit_records", None))
+
+    def _update_refit_column(self):
+        col = getattr(self, "_refits_col", None)
+        if col is None:
+            return
+        col.setVisible(self._has_dock_refits())
 
     def _rebuild_chips(self):
         while self.group_layout.count():
@@ -2633,6 +2868,46 @@ class ZoomWindow(QMainWindow):
             self._group_btns[val] = btn
         QTimer.singleShot(0, self._fit_chip_area)
 
+    def _rebuild_refit_chips(self):
+        layout = getattr(self, "refit_layout", None)
+        if layout is None:
+            return
+        while layout.count():
+            item = layout.takeAt(0)
+            w = item.widget()
+            if w:
+                w.deleteLater()
+        self._refit_btns = {}
+        dock = self._dock
+        if dock is None or not self._has_dock_refits():
+            QTimer.singleShot(0, self._fit_chip_area)
+            return
+        vis = getattr(dock, "_refit_visible", set()) or set()
+        colors = getattr(dock, "_refit_colors", {}) or {}
+        for rec in dock._refit_records or []:
+            rid = rec["id"]
+            label = rec.get("name") or str(rid)
+            btn = QPushButton(label)
+            btn.setCheckable(True)
+            btn.setChecked(rid in vis)
+            btn.setToolTip(L.html_tooltip("Refit **%s** (id %d)" % (label, rid)))
+            btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            color = colors.get(str(rid), QColor("#888"))
+            hexcol = css_hex(color)
+            btn.setStyleSheet(
+                "QPushButton { background:%s; color:#fff; text-align:center;"
+                "  font-size:10px; padding:1px 6px; border-radius:3px;"
+                "  min-height:16px; max-height:18px; }"
+                "QPushButton:checked { background:%s; }"
+                "QPushButton:!checked { background:#5a554e; color:#c8c2b8; }"
+                % (hexcol, hexcol)
+            )
+            btn.adjustSize()
+            btn.toggled.connect(lambda _on, i=rid: self._on_refit_chip(i))
+            layout.addWidget(btn)
+            self._refit_btns[rid] = btn
+        QTimer.singleShot(0, self._fit_chip_area)
+
     def _sync_chip_checked(self):
         dock = self._dock
         if dock is None:
@@ -2646,11 +2921,22 @@ class ZoomWindow(QMainWindow):
             btn.setChecked(want)
             btn.blockSignals(False)
 
-    def _fit_chip_area(self):
-        scroll = getattr(self, "_group_scroll", None)
-        wrap = getattr(self, "group_wrap", None)
-        if scroll is None or wrap is None:
+    def _sync_refit_chip_checked(self):
+        dock = self._dock
+        if dock is None:
             return
+        vis = getattr(dock, "_refit_visible", set()) or set()
+        for rid, btn in (self._refit_btns or {}).items():
+            want = rid in vis
+            if btn.isChecked() == want:
+                continue
+            btn.blockSignals(True)
+            btn.setChecked(want)
+            btn.blockSignals(False)
+
+    def _fit_one_chip_scroll(self, scroll, wrap, n_btns):
+        if scroll is None or wrap is None:
+            return 28
         vw = scroll.viewport().width() if scroll.viewport() else 0
         w = max(int(vw), int(scroll.width()) - 8, 120)
         with suppress(AttributeError, RuntimeError, TypeError, ValueError):
@@ -2659,18 +2945,40 @@ class ZoomWindow(QMainWindow):
             need = int(wrap.heightForWidth(w))
         else:
             need = int(wrap.sizeHint().height())
-        n_btns = len(getattr(self, "_group_btns", {}) or {})
         if n_btns < 1:
             need = 28
-        need = max(28, need + 2)
-        cap = 160
-        h = min(need, cap)
-        scroll.setFixedHeight(h)
-        scroll.setVerticalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAsNeeded
-            if need > cap
-            else Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        return max(28, need + 2)
+
+    def _fit_chip_area(self):
+        need_g = self._fit_one_chip_scroll(
+            getattr(self, "_group_scroll", None),
+            getattr(self, "group_wrap", None),
+            len(getattr(self, "_group_btns", {}) or {}),
         )
+        need_r = 28
+        if self._has_dock_refits():
+            need_r = self._fit_one_chip_scroll(
+                getattr(self, "_refit_scroll", None),
+                getattr(self, "refit_wrap", None),
+                len(getattr(self, "_refit_btns", {}) or {}),
+            )
+        cap = 160
+        need = max(need_g, need_r)
+        h = min(need, cap)
+        for scroll, need_one in (
+            (getattr(self, "_group_scroll", None), need_g),
+            (getattr(self, "_refit_scroll", None), need_r),
+        ):
+            if scroll is None:
+                continue
+            if scroll is self._refit_scroll and not self._has_dock_refits():
+                continue
+            scroll.setFixedHeight(h)
+            scroll.setVerticalScrollBarPolicy(
+                Qt.ScrollBarPolicy.ScrollBarAsNeeded
+                if need_one > cap
+                else Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+            )
 
     def _on_size(self, value):
         if self._syncing:
@@ -2721,6 +3029,62 @@ class ZoomWindow(QMainWindow):
             return
         with suppress(AttributeError, RuntimeError, TypeError, ValueError):
             dock._set_all_groups(on)
+
+    def _on_group_none_toggled(self, on):
+        """Delegate to the dock so None On/Off can stash and restore chips."""
+        if self._syncing:
+            return
+        dock = self._dock
+        if dock is None:
+            return
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            dock._on_group_none_toggled(on)
+
+    def _sync_group_none_switch(self):
+        chk = getattr(self, "chk_group_none", None)
+        if chk is None:
+            return
+        dock = self._dock
+        btns = getattr(dock, "_group_btns", None) if dock is not None else None
+        if not btns:
+            none_on = False
+        else:
+            active = getattr(dock, "active_groups", None) or set()
+            none_on = len(active) == 0
+        chk.blockSignals(True)
+        chk.setChecked(none_on)
+        chk.blockSignals(False)
+
+    def _on_refit_chip(self, rid):
+        if self._syncing:
+            return
+        dock = self._dock
+        if dock is None:
+            return
+        btn = (self._refit_btns or {}).get(rid)
+        on = bool(btn is not None and btn.isChecked())
+        dock_btn = (getattr(dock, "_refit_btns", None) or {}).get(rid)
+        if dock_btn is not None:
+            dock_btn.blockSignals(True)
+            dock_btn.setChecked(on)
+            dock_btn.blockSignals(False)
+        if on:
+            dock._refit_visible.add(rid)
+        else:
+            dock._refit_visible.discard(rid)
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            dock._rebuild_refit_layers(refresh=True)
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            dock._refresh_open_3d()
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            dock._sync_zoom_controls(rebuild_chips=False, skip=self)
+
+    def _set_all_refits(self, on):
+        dock = self._dock
+        if dock is None:
+            return
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            dock._set_all_refits(on)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -2788,14 +3152,28 @@ class ARSYSDock(QMainWindow):
         super().__init__(iface.mainWindow())
         self.iface = iface
         self.source = None
+        self._source_point_total = 0
+        self._group_before_none = None  # chip set restored when None turns Off
         self.line_layer = None
         self.long_layer = None
         self.trans_layer = None
         self.long_line_layer = None
         self.trans_line_layer = None
+        self.refit_layer = None
+        self.long_refit_layer = None
+        self.trans_refit_layer = None
+        self._refit_records = []
+        self._refit_path = ""
+        self._refit_visible = set()
+        self._refit_colors = {}
+        self._refit_btns = {}
+        self.size_layer = None
+        self.long_size_layer = None
+        self.trans_size_layer = None
+        self._size_fields = None
         self.display_mode = "points"
         self._user_picked_draw = False
-        self.group_field = "group"
+        self.group_field = "material"
         self.active_groups = set()
         self.colors = {}
         self._imported_cmap = {}
@@ -2825,6 +3203,7 @@ class ARSYSDock(QMainWindow):
         self._hover_xyz = None  # (x, y, z) real metres of highlighted record
         self._hover_fid = None
         self._hover_attrs = None  # last hit attrs (kept briefly for Large info refresh)
+        self._hover_kind = None  # 'point' | 'refit' | None
         self._hover_source_pane = None
         self._hover_last_pane = None  # survives leave (for Large info rebuild)
         self._hover_px_py = None
@@ -2846,6 +3225,10 @@ class ARSYSDock(QMainWindow):
         self._find_timer = QTimer(self)
         self._find_timer.setSingleShot(True)
         self._find_timer.timeout.connect(self._run_find)
+        # Auto-dismiss Find green ring after idle (no new selection).
+        self._find_sel_timer = QTimer(self)
+        self._find_sel_timer.setSingleShot(True)
+        self._find_sel_timer.timeout.connect(self._on_find_selection_timeout)
         self.arrow_size = L.ARROW_MM_DEFAULT
         self.vector_fixed = False
         self.vector_len_cm = L.VECTOR_LEN_CM_DEFAULT
@@ -2888,6 +3271,12 @@ class ARSYSDock(QMainWindow):
         self._legend_layer = None
         self.ui_theme = "dark"
         self._theme_shown = False
+        self._restoring_state = False
+        self._session_restore = None  # applied once after _attach_source (Last)
+        self._remembered_source = None
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.timeout.connect(self._save_plugin_state)
         _set_ui_theme(self.ui_theme)
         self._watch_legend_layer()
 
@@ -2910,8 +3299,11 @@ class ARSYSDock(QMainWindow):
         layout.addWidget(split)
         self.setCentralWidget(self._root)
         self._apply_ui_theme()
+        self._restore_startup_prefs()
+        self._update_last_button()
 
     def closeEvent(self, event):
+        self._save_plugin_state()
         if self._force_close:
             for win in list(getattr(self, "_zoom_windows", {}).values()):
                 with suppress(AttributeError, RuntimeError, TypeError, ValueError):
@@ -2922,6 +3314,10 @@ class ARSYSDock(QMainWindow):
             return
         event.ignore()
         self.hide()
+
+    def hideEvent(self, event):
+        self._save_plugin_state()
+        super().hideEvent(event)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -2938,9 +3334,721 @@ class ARSYSDock(QMainWindow):
 
         show_help_dialog(self)
 
+    def _touch_state(self):
+        """Debounced persist of plugin configuration."""
+        if self._restoring_state:
+            return
+        timer = getattr(self, "_save_timer", None)
+        if timer is not None:
+            timer.start(1200)
+
+    def _combo_data(self, combo):
+        if combo is None:
+            return None
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            return combo.currentData()
+        return None
+
+    def _set_combo_data(self, combo, data):
+        if combo is None:
+            return
+        idx = combo.findData(data)
+        if idx < 0 and data is not None:
+            idx = combo.findData(str(data))
+        if idx < 0:
+            return
+        combo.blockSignals(True)
+        combo.setCurrentIndex(idx)
+        combo.blockSignals(False)
+
+    def _set_switch(self, attr, checked):
+        w = getattr(self, attr, None)
+        if w is None:
+            return
+        w.blockSignals(True)
+        w.setChecked(bool(checked))
+        w.blockSignals(False)
+
+    def _filter_spans(self):
+        out = {}
+        for axis, rng in (
+            ("x", getattr(self, "rng_x", None)),
+            ("y", getattr(self, "rng_y", None)),
+            ("z", getattr(self, "rng_z", None)),
+        ):
+            if rng is None or getattr(rng, "bar", None) is None:
+                continue
+            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                out[axis] = list(rng.bar.span())
+        return out
+
+    def _apply_filter_spans(self, spans):
+        if not isinstance(spans, dict):
+            return
+        for axis, rng in (
+            ("x", getattr(self, "rng_x", None)),
+            ("y", getattr(self, "rng_y", None)),
+            ("z", getattr(self, "rng_z", None)),
+        ):
+            pair = spans.get(axis)
+            if rng is None or not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                continue
+            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                a, b = int(pair[0]), int(pair[1])
+                rng._block = True
+                rng.bar.set_span(a, b)
+                rng._block = False
+                rng._sync_labels()
+
+    def _collect_plugin_state(self):
+        """Snapshot of UI + last source for QgsSettings."""
+        state = SStore.load_state() or {}
+        src = dict(state.get("source") or {})
+        # Keep last file mapping unless a newer one was remembered this session.
+        remembered = getattr(self, "_remembered_source", None)
+        if isinstance(remembered, dict) and remembered.get("path"):
+            src = dict(remembered)
+
+        self._apply_custom_colors_from_buttons()
+        custom_lo, custom_hi = D.custom_color_hexes()
+
+        ui = {
+            "dark": bool(getattr(self, "chk_dark", None) and self.chk_dark.isChecked()),
+            "draw_mode": str(getattr(self, "display_mode", "points") or "points"),
+            "user_picked_draw": bool(getattr(self, "_user_picked_draw", False)),
+            "point_size": float(getattr(self, "point_size", 2.2) or 2.2),
+            "point_shape": self._combo_data(getattr(self, "cmb_point_shape", None)),
+            "point_dpi": self._combo_data(getattr(self, "cmb_point_dpi", None)),
+            "point_info": bool(
+                getattr(self, "chk_point_info", None) and self.chk_point_info.isChecked()
+            ),
+            "point_info_large": bool(
+                getattr(self, "chk_point_info_large", None)
+                and self.chk_point_info_large.isChecked()
+            ),
+            "size": bool(getattr(self, "chk_size", None) and self.chk_size.isChecked()),
+            "size_transparent": bool(
+                getattr(self, "chk_size_transparent", None)
+                and self.chk_size_transparent.isChecked()
+            ),
+            "arrow_slider": int(
+                getattr(self, "sld_arrow", None).value()
+                if getattr(self, "sld_arrow", None) is not None
+                else 0
+            ),
+            "vector_fixed": bool(
+                getattr(self, "chk_vector_fixed", None)
+                and self.chk_vector_fixed.isChecked()
+            ),
+            "vector_len_cm": float(
+                getattr(self, "spn_vector_len", None).value()
+                if getattr(self, "spn_vector_len", None) is not None
+                else L.VECTOR_LEN_CM_DEFAULT
+            ),
+            "adaptive": bool(
+                getattr(self, "chk_adaptive", None) and self.chk_adaptive.isChecked()
+            ),
+            "axis_grid": bool(
+                getattr(self, "chk_axis_grid", None) and self.chk_axis_grid.isChecked()
+            ),
+            "axis_grid_user": bool(
+                getattr(getattr(self, "chk_axis_grid", None), "_user_set", False)
+            ),
+            "square_grid": bool(
+                getattr(self, "chk_square_grid", None)
+                and self.chk_square_grid.isChecked()
+            ),
+            "square_grid_user": bool(
+                getattr(getattr(self, "chk_square_grid", None), "_user_set", False)
+            ),
+            "z_step": self._combo_data(getattr(self, "cmb_z_step", None)),
+            "z_stretch": bool(
+                getattr(self, "chk_z_stretch", None) and self.chk_z_stretch.isChecked()
+            ),
+            "z_stretch_factor": float(
+                getattr(self, "spn_z_stretch", None).value()
+                if getattr(self, "spn_z_stretch", None) is not None
+                else 2.0
+            ),
+            "cross_hover": bool(
+                getattr(self, "chk_cross_hover", None)
+                and self.chk_cross_hover.isChecked()
+            ),
+            "find_or": bool(
+                getattr(self, "chk_find_or", None) and self.chk_find_or.isChecked()
+            ),
+            "dens_mode": str(getattr(self, "density_mode", "heatmap") or "heatmap"),
+            "dens_fill": str(getattr(self, "density_fill", "bands") or "bands"),
+            "dens_width": int(
+                getattr(self, "sld_dens_width", None).value()
+                if getattr(self, "sld_dens_width", None) is not None
+                else 15
+            ),
+            "dens_scheme": self._combo_data(getattr(self, "cmb_dens_scheme", None)),
+            "dens_custom_lo": custom_lo,
+            "dens_custom_hi": custom_hi,
+            "dens_kernel": self._combo_data(getattr(self, "cmb_dens_kernel", None)),
+            "dens_radius": float(
+                getattr(self, "spn_dens_radius", None).value()
+                if getattr(self, "spn_dens_radius", None) is not None
+                else 0.5
+            ),
+            "dens_cell": float(
+                getattr(self, "spn_dens_cell", None).value()
+                if getattr(self, "spn_dens_cell", None) is not None
+                else 0.1
+            ),
+            "dens_levels": int(
+                getattr(self, "spn_dens_levels", None).value()
+                if getattr(self, "spn_dens_levels", None) is not None
+                else 8
+            ),
+            "dens_labels": bool(
+                getattr(self, "chk_dens_labels", None)
+                and self.chk_dens_labels.isChecked()
+            ),
+            "dens_invert": bool(
+                getattr(self, "chk_dens_invert", None)
+                and self.chk_dens_invert.isChecked()
+            ),
+            "dens_params_user": bool(getattr(self, "_dens_params_user", False)),
+            "dens_stretch_user": bool(getattr(self, "_dens_stretch_user", False)),
+            "dens_min": float(
+                getattr(self, "spn_dens_min", None).value()
+                if getattr(self, "spn_dens_min", None) is not None
+                else 0.0
+            ),
+            "dens_max": float(
+                getattr(self, "spn_dens_max", None).value()
+                if getattr(self, "spn_dens_max", None) is not None
+                else 1.0
+            ),
+            "profile_wide_cm": float(
+                getattr(self, "spn_profile_wide", None).value()
+                if getattr(self, "spn_profile_wide", None) is not None
+                else getattr(self, "_profile_wide_cm", 10.0)
+            ),
+        }
+        groups = {
+            "field": str(getattr(self, "group_field", "") or ""),
+            "active": sorted(str(v) for v in (getattr(self, "active_groups", None) or [])),
+            "none": bool(
+                getattr(self, "chk_group_none", None) and self.chk_group_none.isChecked()
+            ),
+            "before_none": sorted(
+                str(v) for v in (getattr(self, "_group_before_none", None) or [])
+            ),
+        }
+        style_path = ""
+        book = getattr(self, "_style_book", None)
+        if isinstance(book, dict):
+            style_path = str(book.get("path") or "")
+        refits = {
+            "path": str(getattr(self, "_refit_path", "") or ""),
+            "visible": sorted(
+                str(v) for v in (getattr(self, "_refit_visible", None) or [])
+            ),
+            "on": bool(
+                getattr(self, "chk_refits_on", None) and self.chk_refits_on.isChecked()
+            ),
+            "direction": bool(
+                getattr(self, "chk_refit_direction", None)
+                and self.chk_refit_direction.isChecked()
+            ),
+            "black": bool(
+                getattr(self, "chk_refit_node_black", None)
+                and self.chk_refit_node_black.isChecked()
+            ),
+            "line": self._combo_data(getattr(self, "cmb_refit_line", None)),
+            "node": self._combo_data(getattr(self, "cmb_refit_node", None)),
+            "node_dim": float(
+                getattr(self, "spn_refit_node_dim", None).value()
+                if getattr(self, "spn_refit_node_dim", None) is not None
+                else R.NODE_MM_DEFAULT
+            ),
+            "arrow": float(
+                getattr(self, "spn_refit_arrow", None).value()
+                if getattr(self, "spn_refit_arrow", None) is not None
+                else R.ARROW_MM_DEFAULT
+            ),
+        }
+        return {
+            "source": src,
+            "style_path": style_path,
+            "refits": refits,
+            "ui": ui,
+            "groups": groups,
+            "filter_span": self._filter_spans(),
+        }
+
+    def _save_plugin_state(self):
+        if self._restoring_state:
+            return
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            SStore.save_state(self._collect_plugin_state())
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            SStore.save_geometry(self.saveGeometry())
+        self._update_last_button()
+
+    def _remember_source(self, kind, mapping):
+        """Remember a reloadable file mapping for the Last button."""
+        if not isinstance(mapping, dict):
+            return
+        path = str(mapping.get("path") or "").strip()
+        if not path:
+            return
+        self._remembered_source = {
+            "kind": str(kind or "import"),
+            "path": path,
+            "sheet": str(mapping.get("sheet") or ""),
+            "x": str(mapping.get("x") or ""),
+            "y": str(mapping.get("y") or ""),
+            "z": str(mapping.get("z") or ""),
+            "p2x": str(mapping.get("p2x") or ""),
+            "p2y": str(mapping.get("p2y") or ""),
+            "p2z": str(mapping.get("p2z") or ""),
+            "p3x": str(mapping.get("p3x") or ""),
+            "p3y": str(mapping.get("p3y") or ""),
+            "p3z": str(mapping.get("p3z") or ""),
+            "orient": str(mapping.get("orient") or ""),
+            "pendent": str(mapping.get("pendent") or ""),
+        }
+        self._touch_state()
+        self._update_last_button()
+
+    def _update_last_button(self):
+        btn = getattr(self, "btn_last", None)
+        if btn is None:
+            return
+        state = SStore.load_state()
+        remembered = getattr(self, "_remembered_source", None)
+        if isinstance(remembered, dict) and remembered.get("path"):
+            # Prefer in-memory path for the tooltip even before debounce flush.
+            probe = {"source": remembered}
+            ok = SStore.last_source_available(probe)
+            path = SStore.source_path_from_state(probe)
+        else:
+            ok = SStore.last_source_available(state)
+            path = SStore.source_path_from_state(state)
+        btn.setEnabled(ok)
+        # html_tooltip collapses whitespace inside each part — pass paragraphs
+        # as separate args (same pattern as other Load Data buttons).
+        if ok and path:
+            btn.setToolTip(
+                L.html_tooltip(
+                    "Reload the **last** CSV / spreadsheet used with this plugin.",
+                    "Also restores saved display settings when possible.",
+                    path,
+                )
+            )
+        else:
+            btn.setToolTip(
+                L.html_tooltip(
+                    "Reload the **last** CSV / spreadsheet used with this plugin.",
+                    "No saved file yet, or the file is missing.",
+                )
+            )
+
+    def _restore_startup_prefs(self):
+        """Restore chrome / Options prefs that do not need loaded data."""
+        state = SStore.load_state()
+        geom = SStore.load_geometry()
+        if geom is not None:
+            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                self.restoreGeometry(geom)
+        if not state:
+            return
+        self._restoring_state = True
+        try:
+            ui = state.get("ui") or {}
+            if isinstance(ui, dict):
+                self._apply_ui_prefs(ui, with_data=False)
+            style_path = str(state.get("style_path") or "")
+            if style_path and os.path.isfile(style_path):
+                self._load_style_path(style_path, announce=False)
+            src = state.get("source")
+            if isinstance(src, dict) and src.get("path"):
+                self._remembered_source = dict(src)
+        finally:
+            self._restoring_state = False
+
+    def _apply_ui_prefs(self, ui, with_data=False):
+        if not isinstance(ui, dict):
+            return
+        dark = bool(ui.get("dark", True))
+        self._set_switch("chk_dark", dark)
+        self.ui_theme = "dark" if dark else "light"
+        _set_ui_theme(self.ui_theme)
+        self._apply_ui_theme()
+
+        if ui.get("point_size") is not None and getattr(self, "sld_size", None):
+            try:
+                ps = max(0.0, min(10.0, float(ui["point_size"])))
+            except (TypeError, ValueError):
+                ps = 2.2
+            self.point_size = ps
+            self.sld_size.blockSignals(True)
+            self.sld_size.setValue(max(0, min(1000, int(round(ps * 100.0)))))
+            self.sld_size.blockSignals(False)
+            self.lbl_size.setText("%.2f mm" % ps)
+
+        self._set_combo_data(getattr(self, "cmb_point_shape", None), ui.get("point_shape"))
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            data = self._combo_data(self.cmb_point_shape)
+            if data is not None:
+                self.point_shape = data
+        self._set_combo_data(getattr(self, "cmb_point_dpi", None), ui.get("point_dpi"))
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            self._point_screen_dpi = self._combo_data(self.cmb_point_dpi)
+
+        self._set_switch("chk_point_info", ui.get("point_info", False))
+        self.point_info = bool(ui.get("point_info", False))
+        self._set_switch("chk_point_info_large", ui.get("point_info_large", False))
+        self.point_info_large = bool(ui.get("point_info_large", False))
+
+        if getattr(self, "sld_arrow", None) is not None and ui.get("arrow_slider") is not None:
+            with suppress(TypeError, ValueError):
+                self.sld_arrow.blockSignals(True)
+                self.sld_arrow.setValue(int(ui["arrow_slider"]))
+                self.sld_arrow.blockSignals(False)
+                self.arrow_size = L.arrow_mm_from_slider(self.sld_arrow.value())
+                self.lbl_arrow.setText("%.2f mm" % self.arrow_size)
+
+        self._set_switch("chk_vector_fixed", ui.get("vector_fixed", False))
+        self.vector_fixed = bool(ui.get("vector_fixed", False))
+        if getattr(self, "spn_vector_len", None) is not None and ui.get("vector_len_cm") is not None:
+            with suppress(TypeError, ValueError):
+                self.spn_vector_len.blockSignals(True)
+                self.spn_vector_len.setValue(float(ui["vector_len_cm"]))
+                self.spn_vector_len.blockSignals(False)
+                self.vector_len_cm = float(self.spn_vector_len.value())
+
+        self._set_switch("chk_adaptive", ui.get("adaptive", False))
+        self._set_switch("chk_axis_grid", ui.get("axis_grid", True))
+        if getattr(self, "chk_axis_grid", None) is not None:
+            self.chk_axis_grid._user_set = bool(ui.get("axis_grid_user", False))
+            self.axis_grid = bool(self.chk_axis_grid.isChecked())
+        self._set_switch("chk_square_grid", ui.get("square_grid", False))
+        if getattr(self, "chk_square_grid", None) is not None:
+            self.chk_square_grid._user_set = bool(ui.get("square_grid_user", False))
+            self.square_grid = bool(self.chk_square_grid.isChecked())
+        self._set_combo_data(getattr(self, "cmb_z_step", None), ui.get("z_step"))
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            self.z_step = self._combo_data(self.cmb_z_step)
+
+        if ui.get("z_stretch_factor") is not None and getattr(self, "spn_z_stretch", None):
+            with suppress(TypeError, ValueError):
+                self.spn_z_stretch.blockSignals(True)
+                self.spn_z_stretch.setValue(float(ui["z_stretch_factor"]))
+                self.spn_z_stretch.blockSignals(False)
+                self.z_stretch_factor = float(self.spn_z_stretch.value())
+        self._set_switch("chk_z_stretch", ui.get("z_stretch", False))
+        self.z_stretch_on = bool(ui.get("z_stretch", False))
+        if getattr(self, "spn_z_stretch", None) is not None:
+            self.spn_z_stretch.setEnabled(self.z_stretch_on)
+        if getattr(self, "btn_z_stretch_reset", None) is not None:
+            self.btn_z_stretch_reset.setEnabled(self.z_stretch_on)
+
+        self._set_switch("chk_cross_hover", ui.get("cross_hover", False))
+        self.cross_hover_on = bool(ui.get("cross_hover", False))
+        self._set_switch("chk_find_or", ui.get("find_or", False))
+
+        dens_mode = str(ui.get("dens_mode") or "heatmap")
+        dens_fill = str(ui.get("dens_fill") or "bands")
+        mode_btn = {
+            "heatmap": getattr(self, "btn_dens_heat", None),
+            "contours": getattr(self, "btn_dens_iso", None),
+            "both": getattr(self, "btn_dens_both", None),
+        }.get(dens_mode)
+        if mode_btn is not None:
+            mode_btn.blockSignals(True)
+            mode_btn.setChecked(True)
+            mode_btn.blockSignals(False)
+            self.density_mode = dens_mode
+        fill_btn = {
+            "cloud": getattr(self, "btn_dens_cloud", None),
+            "bands": getattr(self, "btn_dens_bands", None),
+        }.get(dens_fill)
+        if fill_btn is not None:
+            fill_btn.blockSignals(True)
+            fill_btn.setChecked(True)
+            fill_btn.blockSignals(False)
+            self.density_fill = dens_fill
+        if getattr(self, "sld_dens_width", None) is not None and ui.get("dens_width") is not None:
+            with suppress(TypeError, ValueError):
+                self.sld_dens_width.blockSignals(True)
+                self.sld_dens_width.setValue(int(ui["dens_width"]))
+                self.sld_dens_width.blockSignals(False)
+                self.lbl_dens_width.setText("%.2f mm" % (self.sld_dens_width.value() / 100.0))
+        self._load_custom_colors_to_buttons(
+            ui.get("dens_custom_lo"), ui.get("dens_custom_hi"),
+        )
+        dens_scheme = ui.get("dens_scheme")
+        if dens_scheme is not None:
+            dens_scheme = D.resolve_scheme(dens_scheme)
+        self._set_combo_data(getattr(self, "cmb_dens_scheme", None), dens_scheme)
+        self._refresh_scheme_icons()
+        self._set_combo_data(getattr(self, "cmb_dens_kernel", None), ui.get("dens_kernel"))
+        self._sync_custom_color_row()
+        for attr, key in (
+            ("spn_dens_radius", "dens_radius"),
+            ("spn_dens_cell", "dens_cell"),
+            ("spn_dens_levels", "dens_levels"),
+            ("spn_dens_min", "dens_min"),
+            ("spn_dens_max", "dens_max"),
+            ("spn_profile_wide", "profile_wide_cm"),
+        ):
+            spn = getattr(self, attr, None)
+            if spn is None or ui.get(key) is None:
+                continue
+            with suppress(TypeError, ValueError):
+                spn.blockSignals(True)
+                spn.setValue(float(ui[key]) if attr != "spn_dens_levels" else int(ui[key]))
+                spn.blockSignals(False)
+        if getattr(self, "spn_profile_wide", None) is not None:
+            self._profile_wide_cm = float(self.spn_profile_wide.value())
+        self._set_switch("chk_dens_labels", ui.get("dens_labels", False))
+        self._set_switch("chk_dens_invert", ui.get("dens_invert", False))
+        self._dens_params_user = bool(ui.get("dens_params_user", False))
+        self._dens_stretch_user = bool(ui.get("dens_stretch_user", False))
+
+        if with_data:
+            self._set_switch("chk_size", ui.get("size", False))
+            self._set_switch("chk_size_transparent", ui.get("size_transparent", False))
+            self._sync_size_transparent_enabled()
+            mode = str(ui.get("draw_mode") or "points")
+            if mode in ("points", "vectors", "both", "none"):
+                self._select_draw_mode(mode)
+                self._user_picked_draw = bool(ui.get("user_picked_draw", True))
+
+    def _load_style_path(self, path, announce=True):
+        if not path or not os.path.isfile(path):
+            return False
+        try:
+            book = SF.load_style_file(path)
+        except (OSError, UnicodeError, ValueError, TypeError) as exc:
+            if announce:
+                QMessageBox.warning(self, "Style", str(exc))
+            return False
+        self._style_book = book
+        if getattr(self, "btn_style_clear", None) is not None:
+            self.btn_style_clear.setEnabled(True)
+        if self.source is not None:
+            self._rebuild_group_buttons()
+            if self.line_layer is not None:
+                self._style_vector_lines()
+            self.schedule_filter()
+        if announce:
+            msg = SF.summary_message(book, self.group_field if self.source else None)
+            self.iface.messageBar().pushInfo("ARSYSplotQGIS", msg)
+        self._touch_state()
+        return True
+
+    def _apply_session_after_attach(self, session):
+        """Re-apply groups/filters/colours/refits after Last reload."""
+        if not isinstance(session, dict) or self.source is None:
+            return
+        self._restoring_state = True
+        try:
+            ui = session.get("ui") or {}
+            if isinstance(ui, dict):
+                self._apply_ui_prefs(ui, with_data=True)
+
+            style_path = str(session.get("style_path") or "")
+            if style_path and os.path.isfile(style_path):
+                self._load_style_path(style_path, announce=False)
+            else:
+                # Sample convenience: sibling .colors next to last file.
+                src = session.get("source") or {}
+                if str(src.get("kind") or "") == "sample" and os.path.isfile(
+                    importer.SAMPLE_COLORS
+                ):
+                    self._load_style_path(importer.SAMPLE_COLORS, announce=False)
+
+            groups = session.get("groups") or {}
+            if isinstance(groups, dict):
+                field = str(groups.get("field") or "").strip()
+                if field and getattr(self, "cmb_group", None) is not None:
+                    idx = self.cmb_group.findText(field)
+                    if idx >= 0:
+                        self.cmb_group.blockSignals(True)
+                        self.cmb_group.setCurrentIndex(idx)
+                        self.cmb_group.blockSignals(False)
+                        self.group_field = field
+                        self._rebuild_group_buttons()
+                before = groups.get("before_none") or []
+                self._group_before_none = set(str(v) for v in before) or None
+                active = groups.get("active")
+                if groups.get("none"):
+                    if active:
+                        self._group_before_none = set(str(v) for v in active)
+                    self._apply_group_visibility(set())
+                elif isinstance(active, list):
+                    want = set(str(v) for v in active)
+                    if want:
+                        self._apply_group_visibility(want)
+                    else:
+                        self._set_all_groups(True)
+                else:
+                    self._set_all_groups(True)
+
+            self._apply_filter_spans(session.get("filter_span"))
+
+            ref = session.get("refits") or {}
+            if isinstance(ref, dict):
+                self._set_combo_data(getattr(self, "cmb_refit_line", None), ref.get("line"))
+                self._set_combo_data(getattr(self, "cmb_refit_node", None), ref.get("node"))
+                if getattr(self, "spn_refit_node_dim", None) is not None and ref.get("node_dim") is not None:
+                    with suppress(TypeError, ValueError):
+                        self.spn_refit_node_dim.blockSignals(True)
+                        self.spn_refit_node_dim.setValue(float(ref["node_dim"]))
+                        self.spn_refit_node_dim.blockSignals(False)
+                if getattr(self, "spn_refit_arrow", None) is not None and ref.get("arrow") is not None:
+                    with suppress(TypeError, ValueError):
+                        self.spn_refit_arrow.blockSignals(True)
+                        self.spn_refit_arrow.setValue(float(ref["arrow"]))
+                        self.spn_refit_arrow.blockSignals(False)
+                self._set_switch("chk_refit_direction", ref.get("direction", True))
+                self._set_switch("chk_refit_node_black", ref.get("black", False))
+                rpath = str(ref.get("path") or "")
+                if rpath and os.path.isfile(rpath):
+                    vis = ref.get("visible")
+                    self._load_refits_from_path(
+                        rpath,
+                        visible=set(str(v) for v in vis) if isinstance(vis, list) else None,
+                        announce=False,
+                    )
+                self._set_switch("chk_refits_on", ref.get("on", True))
+                with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                    self._on_refit_style_changed()
+
+            # Size / grids that need enabled widgets after attach.
+            if isinstance(ui, dict):
+                if ui.get("size") and getattr(self, "chk_size", None) is not None:
+                    if self.chk_size.isEnabled():
+                        self._set_switch("chk_size", True)
+                        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                            self._on_size_toggled(True)
+                if ui.get("size_transparent"):
+                    self._set_switch("chk_size_transparent", True)
+                if ui.get("vector_fixed") and getattr(self, "chk_vector_fixed", None):
+                    self._set_switch("chk_vector_fixed", True)
+                    self.vector_fixed = True
+                    if getattr(self, "spn_vector_len", None) is not None:
+                        self.spn_vector_len.setEnabled(True)
+                    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                        self._on_vector_fixed_toggled(True)
+                if ui.get("point_info"):
+                    self._set_switch("chk_point_info", True)
+                    self.point_info = True
+                    if getattr(self, "chk_point_info_large", None) is not None:
+                        self.chk_point_info_large.setEnabled(True)
+                if ui.get("z_stretch"):
+                    self._set_switch("chk_z_stretch", True)
+                    self.z_stretch_on = True
+                    if getattr(self, "spn_z_stretch", None) is not None:
+                        self.spn_z_stretch.setEnabled(True)
+                    if getattr(self, "btn_z_stretch_reset", None) is not None:
+                        self.btn_z_stretch_reset.setEnabled(True)
+                    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                        self._on_z_stretch_toggled(True)
+                with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                    self._apply_grid_options()
+                    self._apply_z_step()
+                    self._apply_point_sizes(for_paper=False)
+
+            self._apply_filters_now()
+            if bool(ui.get("adaptive")) if isinstance(ui, dict) else False:
+                with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                    self._on_adaptive_toggled(True)
+        finally:
+            self._restoring_state = False
+            self._touch_state()
+
+    def load_last(self):
+        """Reload the last CSV/spreadsheet and restore saved display state."""
+        state = SStore.load_state() or {}
+        remembered = getattr(self, "_remembered_source", None)
+        if isinstance(remembered, dict) and remembered.get("path"):
+            src = dict(remembered)
+            # Merge UI snapshot from disk so Last restores toggles too.
+            state = dict(state)
+            state["source"] = src
+        else:
+            src = state.get("source") or {}
+        path = str(src.get("path") or "").strip()
+        if not path or not os.path.isfile(path):
+            QMessageBox.information(
+                self,
+                "Last",
+                "No previous file is saved, or it is no longer available.",
+            )
+            self._update_last_button()
+            return
+        mapping = {
+            "path": path,
+            "sheet": str(src.get("sheet") or ""),
+            "x": str(src.get("x") or ""),
+            "y": str(src.get("y") or ""),
+            "z": str(src.get("z") or ""),
+            "p2x": str(src.get("p2x") or ""),
+            "p2y": str(src.get("p2y") or ""),
+            "p2z": str(src.get("p2z") or ""),
+            "p3x": str(src.get("p3x") or ""),
+            "p3y": str(src.get("p3y") or ""),
+            "p3z": str(src.get("p3z") or ""),
+            "orient": str(src.get("orient") or ""),
+            "pendent": str(src.get("pendent") or ""),
+        }
+        if not mapping["x"] or not mapping["y"]:
+            QMessageBox.warning(
+                self,
+                "Last",
+                "The saved import mapping is incomplete. Use Import again.",
+            )
+            return
+        label = os.path.basename(path)
+        sheet = mapping.get("sheet") or ""
+        if sheet:
+            label = "%s · %s" % (label, sheet)
+        self._session_restore = dict(state)
+        try:
+            with _qgis_busy("ARSYSplotQGIS: loading last file"):
+                layer, skipped = importer.build_pointz_layer(
+                    path,
+                    mapping["x"],
+                    mapping["y"],
+                    mapping["z"],
+                    p2x_field=mapping.get("p2x") or "",
+                    p2y_field=mapping.get("p2y") or "",
+                    p2z_field=mapping.get("p2z") or "",
+                    p3x_field=mapping.get("p3x") or "",
+                    p3y_field=mapping.get("p3y") or "",
+                    p3z_field=mapping.get("p3z") or "",
+                    orient_field=mapping.get("orient") or "",
+                    pendent_field=mapping.get("pendent") or "",
+                    sheet=sheet,
+                )
+                self._remember_source(src.get("kind") or "import", mapping)
+                self._attach_source(layer, label)
+        except Exception as exc:
+            self._session_restore = None
+            QMessageBox.warning(self, "Last", str(exc))
+            return
+        session = self._session_restore
+        self._session_restore = None
+        self._apply_session_after_attach(session)
+        extra = " (%d rows skipped)" % skipped if skipped else ""
+        self.iface.messageBar().pushInfo(
+            "ARSYSplotQGIS",
+            "Loaded last file: %d points%s." % (layer.featureCount(), extra),
+        )
+        self._save_plugin_state()
+
     def _on_theme_toggled(self, checked):
         self.ui_theme = "dark" if checked else "light"
         self._apply_ui_theme()
+        self._touch_state()
 
     def _root_stylesheet(self):
         t = UI_THEME
@@ -2987,7 +4095,21 @@ class ARSYSDock(QMainWindow):
             "  padding:0; margin:0; }"
             # Native QTabBar base line is often white under QGIS — suppress it.
             "QTabBar { background:%(bg)s; border:none; }"
-            # Tight tabs (no expanding / fat padding) so General·Density·Find·Profile fit.
+            # Options tabs: translucent green (same family as Refit Point info).
+            "QTabWidget#arsysOptTabs QTabBar::tab {"
+            "  background:rgba(46,125,50,0.32); color:%(ink)s;"
+            "  border:1px solid rgba(165,214,167,0.55); border-bottom:none;"
+            "  border-top-left-radius:4px; border-top-right-radius:4px;"
+            "  padding:3px 5px; margin-right:1px; margin-bottom:0;"
+            "  min-width:0; }"
+            "QTabWidget#arsysOptTabs QTabBar::tab:selected {"
+            "  background:rgba(46,125,50,0.78); color:#ffffff;"
+            "  border:1px solid rgba(165,214,167,0.95);"
+            "  border-bottom:1px solid rgba(46,125,50,0.78);"
+            "  margin-bottom:-1px; padding-bottom:4px; }"
+            "QTabWidget#arsysOptTabs QTabBar::tab:hover:!selected {"
+            "  background:rgba(46,125,50,0.48); }"
+            # Fallback for any other tab bars in the dock.
             "QTabBar::tab { background:%(btn)s; color:%(ink)s;"
             "  border:1px solid %(btn_border)s; border-bottom:none;"
             "  border-top-left-radius:4px; border-top-right-radius:4px;"
@@ -3103,6 +4225,10 @@ class ARSYSDock(QMainWindow):
             self.lbl_profile_status.setStyleSheet(
                 "color:%s;" % UI_THEME.get("muted", "#8a8178")
             )
+        if getattr(self, "lbl_refits_file", None) is not None:
+            self.lbl_refits_file.setStyleSheet(
+                "color:%s;" % UI_THEME.get("muted", "#8a8178")
+            )
         css = compact_btn_css()
         ink = UI_THEME.get("ink", "#fff5e6")
         for btn in (
@@ -3120,12 +4246,17 @@ class ARSYSDock(QMainWindow):
             getattr(self, "btn_help", None),
             getattr(self, "btn_import", None),
             getattr(self, "btn_sample", None),
+            getattr(self, "btn_last", None),
             getattr(self, "btn_use", None),
             getattr(self, "btn_to_qgis", None),
             getattr(self, "btn_profile_csv", None),
             getattr(self, "btn_profile_to_qgis", None),
-            getattr(self, "btn_all", None),
-            getattr(self, "btn_none", None),
+            getattr(self, "btn_style", None),
+            getattr(self, "btn_style_clear", None),
+            getattr(self, "btn_refits_load", None),
+            getattr(self, "btn_refits_all", None),
+            getattr(self, "btn_refits_none", None),
+            getattr(self, "btn_profile_new", None),
             getattr(self, "btn_reset", None),
             getattr(self, "btn_redraw", None),
             getattr(self, "btn_z_stretch_reset", None),
@@ -3158,6 +4289,13 @@ class ARSYSDock(QMainWindow):
         if getattr(self, "_dens_scale", None) is not None:
             self._dens_scale.setStyleSheet(TOOLTIP_CSS)
             self._dens_scale.update()
+        ink = UI_THEME.get("ink", "#fff5e6")
+        for lab in (
+            getattr(self, "lbl_dens_c0", None),
+            getattr(self, "lbl_dens_c1", None),
+        ):
+            if lab is not None:
+                lab.setStyleSheet("color:%s;" % ink)
         for rng in (
             getattr(self, "rng_x", None),
             getattr(self, "rng_y", None),
@@ -3171,7 +4309,10 @@ class ARSYSDock(QMainWindow):
                 win.apply_theme()
         for sw in (
             getattr(self, "chk_dark", None),
+            getattr(self, "chk_group_none", None),
             getattr(self, "chk_adaptive", None),
+            getattr(self, "chk_size", None),
+            getattr(self, "chk_size_transparent", None),
             getattr(self, "chk_z_stretch", None),
             getattr(self, "chk_cross_hover", None),
             getattr(self, "chk_vector_fixed", None),
@@ -3182,11 +4323,17 @@ class ARSYSDock(QMainWindow):
             getattr(self, "chk_find_or", None),
             getattr(self, "chk_dens_labels", None),
             getattr(self, "chk_dens_invert", None),
+            getattr(self, "chk_refits_on", None),
+            getattr(self, "chk_refit_direction", None),
+            getattr(self, "chk_refit_node_black", None),
         ):
             if sw is not None:
                 sw.update()
         if getattr(self, "_point_info_card", None) is not None:
-            self._point_info_card.apply_theme()
+            _kind = getattr(self, "_hover_kind", None)
+            self._point_info_card.apply_theme(
+                "refit" if _kind == "refit" else "point"
+            )
         self._style_find_table()
         self._style_find_detail()
         tabs = getattr(self, "opt_tabs", None)
@@ -3200,6 +4347,15 @@ class ARSYSDock(QMainWindow):
                     bar.setDrawBase(False)
                     bar.setPalette(pal)
                     bar.setAutoFillBackground(True)
+        # Black switch: remountings follow canvas chrome (dark → white).
+        if (
+            getattr(self, "refit_layer", None) is not None
+            and self._refit_node_black()
+        ):
+            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                self._apply_refit_style(refresh=True)
+            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                self._refresh_open_3d()
         # Isolines follow canvas chrome: dark → white, light → black.
         if getattr(self, "density_on", False) and getattr(self, "_density", None):
             with_heat = self.density_mode in ("heatmap", "both")
@@ -3212,7 +4368,7 @@ class ARSYSDock(QMainWindow):
                         with_heatmap=with_heat,
                         scheme=self._density_scheme()
                         if hasattr(self, "_density_scheme")
-                        else "archeo",
+                        else "arsys",
                         labels=self._density_labels_on()
                         if hasattr(self, "_density_labels_on")
                         else False,
@@ -3331,6 +4487,13 @@ class ARSYSDock(QMainWindow):
             src_h,
         )
         self.btn_sample.clicked.connect(self.load_sample)
+        self.btn_last = _source_icon_button(
+            "last.svg",
+            "Reload the **last** CSV / spreadsheet used with this plugin",
+            src_h,
+        )
+        self.btn_last.clicked.connect(self.load_last)
+        self.btn_last.setEnabled(False)
         self.btn_use = _source_icon_button(
             "layer.svg",
             "Use the selected QGIS **point layer**. Copies attributes, colours, size",
@@ -3340,6 +4503,7 @@ class ARSYSDock(QMainWindow):
         src_row.addWidget(self.btn_import, 1)
         src_row.addWidget(self.btn_sample, 1)
         src_row.addWidget(self.btn_use, 1)
+        src_row.addWidget(self.btn_last, 1)
         col.addLayout(src_row)
 
         gbox = QGroupBox("Group")
@@ -3359,12 +4523,15 @@ class ARSYSDock(QMainWindow):
         field_row.addWidget(self.cmb_group, 1)
         row = QHBoxLayout()
         row.setSpacing(4)
-        self.btn_all = QPushButton("All")
-        self.btn_none = QPushButton("None")
-        self.btn_all.setToolTip(L.html_tooltip("Show **every** group."))
-        self.btn_none.setToolTip(L.html_tooltip("Hide **every** group."))
-        self.btn_all.clicked.connect(lambda: self._set_all_groups(True))
-        self.btn_none.clicked.connect(lambda: self._set_all_groups(False))
+        self.chk_group_none = ToggleSwitch("None")
+        self.chk_group_none.setChecked(False)
+        self.chk_group_none.setToolTip(
+            L.html_tooltip(
+                "**None** On — hide every group.",
+                "**None** Off — show every group.",
+            )
+        )
+        self.chk_group_none.toggled.connect(self._on_group_none_toggled)
         self.btn_style = QPushButton("Load colours…")
         self.btn_style.setToolTip(
             L.html_tooltip(
@@ -3382,8 +4549,7 @@ class ARSYSDock(QMainWindow):
         )
         self.btn_style_clear.clicked.connect(self.clear_style_file)
         self.btn_style_clear.setEnabled(False)
-        row.addWidget(self.btn_all, 1)
-        row.addWidget(self.btn_none, 1)
+        row.addWidget(self.chk_group_none, 0)
         row.addWidget(self.btn_style, 1)
         row.addWidget(self.btn_style_clear, 1)
         self.group_wrap = FlowHost()
@@ -3569,6 +4735,7 @@ class ARSYSDock(QMainWindow):
             L.html_tooltip(
                 "Hover a point to show a card with its attributes",
                 "(coordinates, material, quadre, …).",
+                "On a **refit** vertex: id, name, n and that node’s X/Y/Z.",
             )
         )
         self.chk_point_info.toggled.connect(self._on_point_info_toggled)
@@ -3577,8 +4744,10 @@ class ARSYSDock(QMainWindow):
         self.chk_point_info_large.setEnabled(False)
         self.chk_point_info_large.setToolTip(
             L.html_tooltip(
-                "Show **all** attributes on the Point info card.",
+                "Excavation points: show **all** attributes on the card.",
                 "Off: a short preferred list (id, quadre, material, P1, …).",
+                "Refits: a remounting pill (name, n, each vertex as [x,y,z])",
+                "instead of the hovered node’s X/Y/Z.",
             )
         )
         self.chk_point_info_large.toggled.connect(self._on_point_info_large_toggled)
@@ -3587,6 +4756,39 @@ class ARSYSDock(QMainWindow):
         info_row.addWidget(_switch_row("Point info", self.chk_point_info), 1)
         info_row.addWidget(_switch_row("Large info", self.chk_point_info_large), 1)
         point_lay.addLayout(info_row)
+        self.chk_size = ToggleSwitch("")
+        self.chk_size.setChecked(False)
+        self.chk_size.setEnabled(False)
+        self.chk_size.setToolTip(
+            L.html_tooltip(
+                "**Size** — real-size **box** from **llarg / ample / gruix** (mm).",
+                "**P1** = centre of the base on the ground; **P2→P3** = long axis",
+                "of that base face. **gruix** rises from the base into the object.",
+                "Orientation from **G_orientacio** / **G_pendent** (or the vector);",
+                "without angles/vector, axis-aligned footprint on P1.",
+                "Requires those dim fields (or EN synonyms / sample long·large·depth).",
+            )
+        )
+        self.chk_size.toggled.connect(self._on_size_toggled)
+        self.chk_size_transparent = ToggleSwitch("")
+        self.chk_size_transparent.setChecked(False)
+        self.chk_size_transparent.setEnabled(False)
+        self.chk_size_transparent.setToolTip(
+            L.html_tooltip(
+                "**Transparent** — when **Size** is On, draw the boxes with a",
+                "semi-transparent fill so overlaps stay readable.",
+                "**Off** (default): opaque fills on screen and on export.",
+                "Export follows this switch whenever Size is On.",
+            )
+        )
+        self.chk_size_transparent.toggled.connect(self._on_size_transparent_toggled)
+        size_mode_row = QHBoxLayout()
+        size_mode_row.setSpacing(8)
+        size_mode_row.addWidget(_switch_row("Size", self.chk_size), 1)
+        size_mode_row.addWidget(
+            _switch_row("Transparent", self.chk_size_transparent), 1,
+        )
+        point_lay.addLayout(size_mode_row)
         gopt.addWidget(point_box)
 
         # Vector: arrow head + fixed shaft length.
@@ -3654,7 +4856,7 @@ class ARSYSDock(QMainWindow):
 
         # View: frame + grids + Z step (sections).
         view_box, view_lay = _gen_group("View")
-        self.chk_adaptive = ToggleSwitch("Adaptive frame")
+        self.chk_adaptive = ToggleSwitch("")
         self.chk_adaptive.setToolTip(
             L.html_tooltip(
                 "**On:** zoom axes to the filtered cloud.",
@@ -3662,7 +4864,11 @@ class ARSYSDock(QMainWindow):
             )
         )
         self.chk_adaptive.toggled.connect(self._on_adaptive_toggled)
-        view_lay.addWidget(self.chk_adaptive)
+        frame_row = QHBoxLayout()
+        frame_row.setSpacing(8)
+        frame_row.addWidget(_switch_row("Adaptive frame", self.chk_adaptive), 1)
+        frame_row.addStretch(1)
+        view_lay.addLayout(frame_row)
         self.chk_axis_grid = ToggleSwitch("")
         self.chk_axis_grid.setChecked(True)
         self.chk_axis_grid.setEnabled(False)
@@ -3731,6 +4937,7 @@ class ARSYSDock(QMainWindow):
         self.btn_redraw.setToolTip(
             L.html_tooltip(
                 "**Redraw:** close **Density** and **Profile** and show the loaded data.",
+                "Also clears the Find **green ring** (keeps the query).",
                 "Does not clear A/B, group filters, or General options.",
                 "Opening the General tab alone leaves Density/Profile as they are.",
             )
@@ -3844,6 +5051,11 @@ class ARSYSDock(QMainWindow):
                 label,
                 sid,
             )
+        self.cmb_dens_scheme.addItem(
+            D.scheme_icon(D.CUSTOM_SCHEME, invert=False),
+            D.CUSTOM_LABEL,
+            D.CUSTOM_SCHEME,
+        )
         idx = self.cmb_dens_scheme.findData(D.DEFAULT_SCHEME)
         if idx >= 0:
             self.cmb_dens_scheme.setCurrentIndex(idx)
@@ -3851,6 +5063,7 @@ class ARSYSDock(QMainWindow):
         self.cmb_dens_scheme.setToolTip(
             L.html_tooltip(
                 "**Colour** of the density surface (heatmap and isolines).",
+                "**Custom** — pick start/end colours under the Resources density scale.",
             )
         )
         self.cmb_dens_scheme.currentIndexChanged.connect(self._on_density_scheme)
@@ -4200,6 +5413,209 @@ class ARSYSDock(QMainWindow):
         pcol.addWidget(self.lbl_profile_status)
         pcol.addStretch(1)
         self.opt_tabs.addTab(prof_page, "Profile")
+
+        # ----- Refits (remuntatges overlays; not used by KDE) -----
+        # Same packing as Group / Profile: tight rows, Expanding buttons.
+        # Chip area expands into leftover space; scrollbar only when needed.
+        ref_page = QWidget()
+        rcol = QVBoxLayout(ref_page)
+        rcol.setContentsMargins(6, 8, 6, 6)
+        rcol.setSpacing(6)
+        # Filename above Load / On
+        self.lbl_refits_file = QLabel("No refits loaded.")
+        self.lbl_refits_file.setWordWrap(True)
+        self.lbl_refits_file.setStyleSheet(
+            "color:%s;" % UI_THEME.get("muted", "#8a8178")
+        )
+        rcol.addWidget(self.lbl_refits_file)
+        # 1) Load | On (project remountings; Off hides without unloading)
+        ref_btns = QHBoxLayout()
+        ref_btns.setSpacing(4)
+        self.btn_refits_load = QPushButton("Load…")
+        self.btn_refits_load.setToolTip(
+            L.html_tooltip(
+                "Load a **``.refits``** file (id|name|points).",
+                "Branches: separate directed chains with ``/``.",
+                "Polylines are drawn on Plan, Long and Trans. They never enter Density (KDE).",
+            )
+        )
+        self.btn_refits_load.clicked.connect(self.load_refits_file)
+        self.btn_refits_load.setStyleSheet(compact_btn_css())
+        self.btn_refits_load.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        self.chk_refits_on = ToggleSwitch("On")
+        self.chk_refits_on.setChecked(True)
+        self.chk_refits_on.setEnabled(False)
+        self.chk_refits_on.setToolTip(
+            L.html_tooltip(
+                "**On** — project loaded remountings on Plan, Long, Trans and 3D.",
+                "**Off** — hide them without unloading the file.",
+            )
+        )
+        self.chk_refits_on.toggled.connect(self._on_refits_on_toggled)
+        ref_btns.addWidget(self.btn_refits_load, 1)
+        ref_btns.addWidget(self.chk_refits_on, 0)
+        rcol.addLayout(ref_btns)
+        # 2) Line style + width (Profile-style: control stretches)
+        line_row = QHBoxLayout()
+        line_row.setSpacing(6)
+        line_row.addWidget(QLabel("Line"))
+        self.cmb_refit_line = QComboBox()
+        for label, key in (
+            ("Line", "solid"),
+            ("Dots", "dot"),
+            ("Dash", "dash"),
+            ("Dash-dot", "dash dot"),
+        ):
+            self.cmb_refit_line.addItem(label, key)
+        self.cmb_refit_line.setEnabled(False)
+        self.cmb_refit_line.setToolTip(
+            L.html_tooltip(
+                "Stroke for remounting polylines: **Line**, **Dots**,",
+                "**Dash**, or **Dash-dot**.",
+            )
+        )
+        self.cmb_refit_line.currentIndexChanged.connect(self._on_refit_style_changed)
+        line_row.addWidget(self.cmb_refit_line, 1)
+        self.spn_refit_width = QDoubleSpinBox()
+        self.spn_refit_width.setRange(R.WIDTH_MM_MIN, R.WIDTH_MM_MAX)
+        self.spn_refit_width.setDecimals(2)
+        self.spn_refit_width.setSingleStep(0.1)
+        self.spn_refit_width.setSuffix(" mm")
+        self.spn_refit_width.setValue(R.WIDTH_MM_DEFAULT)
+        self.spn_refit_width.setEnabled(False)
+        self.spn_refit_width.setToolTip(
+            L.html_tooltip("Stroke **width** of remounting polylines (mm).")
+        )
+        self.spn_refit_width.valueChanged.connect(self._on_refit_style_changed)
+        line_row.addWidget(self.spn_refit_width, 1)
+        rcol.addLayout(line_row)
+        # 3) Direction + Arrow (free mm)
+        dir_row = QHBoxLayout()
+        dir_row.setSpacing(6)
+        self.chk_refit_direction = ToggleSwitch("Direction")
+        self.chk_refit_direction.setChecked(True)
+        self.chk_refit_direction.setEnabled(False)
+        self.chk_refit_direction.setToolTip(
+            L.html_tooltip(
+                "**Direction** — filled arrow in the **refit colour** at the end",
+                "of every branch (order in the file; ``/`` separates branches).",
+                "Does **not** remove any element marker. **Off** = hide arrows.",
+            )
+        )
+        self.chk_refit_direction.toggled.connect(self._on_refit_style_changed)
+        dir_row.addWidget(self.chk_refit_direction, 0)
+        dir_row.addWidget(QLabel("Arrow"))
+        self.spn_refit_arrow = QDoubleSpinBox()
+        self.spn_refit_arrow.setRange(R.ARROW_MM_MIN, R.ARROW_MM_MAX)
+        self.spn_refit_arrow.setDecimals(2)
+        self.spn_refit_arrow.setSingleStep(0.1)
+        self.spn_refit_arrow.setSuffix(" mm")
+        self.spn_refit_arrow.setValue(R.ARROW_MM_DEFAULT)
+        self.spn_refit_arrow.setEnabled(False)
+        self.spn_refit_arrow.setToolTip(
+            L.html_tooltip(
+                "End-arrow **size** (mm, free). **0** = no visible head",
+                "even when Direction is on.",
+            )
+        )
+        self.spn_refit_arrow.valueChanged.connect(self._on_refit_style_changed)
+        dir_row.addWidget(self.spn_refit_arrow, 1)
+        rcol.addLayout(dir_row)
+        # 4) Nodes: shape + Dim
+        node_row = QHBoxLayout()
+        node_row.setSpacing(6)
+        node_row.addWidget(QLabel("Nodes"))
+        self.cmb_refit_node = QComboBox()
+        self.cmb_refit_node.addItem("None", None)
+        for sid, label in L.MARKER_SHAPES:
+            self.cmb_refit_node.addItem(label, sid)
+        idx = self.cmb_refit_node.findData(R.NODE_SHAPE_DEFAULT)
+        if idx >= 0:
+            self.cmb_refit_node.setCurrentIndex(idx)
+        self.cmb_refit_node.setEnabled(False)
+        self.cmb_refit_node.setToolTip(
+            L.html_tooltip(
+                "**Nodes** — marker on **every** remounting element from the file.",
+                "Same shapes as General → Point → Model. **None** = no markers.",
+            )
+        )
+        self.cmb_refit_node.currentIndexChanged.connect(self._on_refit_style_changed)
+        node_row.addWidget(self.cmb_refit_node, 1)
+        node_row.addWidget(QLabel("Dim"))
+        self.spn_refit_node_dim = QDoubleSpinBox()
+        self.spn_refit_node_dim.setRange(R.NODE_MM_MIN, R.NODE_MM_MAX)
+        self.spn_refit_node_dim.setDecimals(2)
+        self.spn_refit_node_dim.setSingleStep(0.1)
+        self.spn_refit_node_dim.setSuffix(" mm")
+        self.spn_refit_node_dim.setValue(R.NODE_MM_DEFAULT)
+        self.spn_refit_node_dim.setEnabled(False)
+        self.spn_refit_node_dim.setToolTip(
+            L.html_tooltip("**Dim** — size of each element marker (mm).")
+        )
+        self.spn_refit_node_dim.valueChanged.connect(self._on_refit_style_changed)
+        node_row.addWidget(self.spn_refit_node_dim, 1)
+        rcol.addLayout(node_row)
+        # 5) Black (whole remounting) — Off by default; above All / None
+        black_row = QHBoxLayout()
+        black_row.setSpacing(6)
+        self.chk_refit_node_black = ToggleSwitch("Black")
+        self.chk_refit_node_black.setChecked(False)
+        self.chk_refit_node_black.setEnabled(False)
+        self.chk_refit_node_black.setToolTip(
+            L.html_tooltip(
+                "**Black** — paint the **whole** remounting monochrome",
+                "(line, nodes and Direction arrow): **black** in Light,",
+                "**white** in Dark. **Off** by default.",
+            )
+        )
+        self.chk_refit_node_black.toggled.connect(self._on_refit_style_changed)
+        black_row.addWidget(self.chk_refit_node_black, 0)
+        black_row.addStretch(1)
+        rcol.addLayout(black_row)
+        # 6) All / None (same as Group: equal Expanding) + chips
+        chip_bar = QHBoxLayout()
+        chip_bar.setSpacing(4)
+        self.btn_refits_all = QPushButton("All")
+        self.btn_refits_none = QPushButton("None")
+        self.btn_refits_all.setEnabled(False)
+        self.btn_refits_none.setEnabled(False)
+        self.btn_refits_all.setToolTip(L.html_tooltip("Show **every** refit."))
+        self.btn_refits_none.setToolTip(L.html_tooltip("Hide **every** refit."))
+        self.btn_refits_all.clicked.connect(lambda: self._set_all_refits(True))
+        self.btn_refits_none.clicked.connect(lambda: self._set_all_refits(False))
+        for b in (self.btn_refits_all, self.btn_refits_none):
+            b.setStyleSheet(compact_btn_css())
+            b.setSizePolicy(
+                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+            )
+        chip_bar.addWidget(self.btn_refits_all, 1)
+        chip_bar.addWidget(self.btn_refits_none, 1)
+        rcol.addLayout(chip_bar)
+        self.refit_wrap = FlowHost()
+        self.refit_layout = FlowLayout(
+            self.refit_wrap, margin=0, h_spacing=3, v_spacing=2
+        )
+        ref_scroll = QScrollArea()
+        ref_scroll.setObjectName("arsysRefitScroll")
+        ref_scroll.setWidgetResizable(True)
+        ref_scroll.setWidget(self.refit_wrap)
+        ref_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # Scroll only when chips exceed the free space in the tab.
+        ref_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        ref_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        ref_scroll.setMinimumHeight(28)
+        ref_scroll.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
+        self._refit_scroll = ref_scroll
+        rcol.addWidget(ref_scroll, 1)
+        self.opt_tabs.addTab(ref_page, "Refits")
+
+
+        self.opt_tabs.tabBar().setUsesScrollButtons(True)
+
         self.opt_tabs.currentChanged.connect(self._on_opt_tab_changed)
         ocol.addWidget(self.opt_tabs, 1)
 
@@ -4485,6 +5901,45 @@ class ARSYSDock(QMainWindow):
         inv_lay.addStretch(1)
         scale_row.addWidget(inv_col, 0, Qt.AlignmentFlag.AlignTop)
         dyn.addWidget(self._dens_scale_row)
+        # Custom ramp endpoints — under the scale, only when Colour = Custom.
+        self._dens_custom_row = QWidget(self._resources_dynamic)
+        custom_row = QHBoxLayout(self._dens_custom_row)
+        custom_row.setContentsMargins(0, 0, 0, 0)
+        custom_row.setSpacing(8)
+        self.lbl_dens_c0 = QLabel("Start")
+        self.lbl_dens_c1 = QLabel("End")
+        self.btn_dens_c0 = QgsColorButton(self._dens_custom_row)
+        self.btn_dens_c1 = QgsColorButton(self._dens_custom_row)
+        c0, c1 = D.custom_colors()
+        for btn, col, title in (
+            (self.btn_dens_c0, c0, "Density start colour"),
+            (self.btn_dens_c1, c1, "Density end colour"),
+        ):
+            btn.setAllowOpacity(False)
+            btn.setColorDialogTitle(title)
+            btn.setDefaultColor(col)
+            btn.setColor(col)
+            btn.setMinimumWidth(56)
+            btn.setMaximumWidth(88)
+            btn.setFixedHeight(24)
+            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                btn.setShowNoColor(False)
+            btn.setToolTip(
+                L.html_tooltip(
+                    "**Custom** density ramp: choose start and end colours.",
+                    "**Cloud** interpolates between them; **Bands** samples "
+                    "the same ramp into fixed classes (Levels).",
+                )
+            )
+        self.btn_dens_c0.colorChanged.connect(self._on_custom_density_color)
+        self.btn_dens_c1.colorChanged.connect(self._on_custom_density_color)
+        custom_row.addWidget(self.lbl_dens_c0, 0)
+        custom_row.addWidget(self.btn_dens_c0, 0)
+        custom_row.addWidget(self.lbl_dens_c1, 0)
+        custom_row.addWidget(self.btn_dens_c1, 0)
+        custom_row.addStretch(1)
+        self._dens_custom_row.hide()
+        dyn.addWidget(self._dens_custom_row)
         # Profile exports (visible while Profile tab / profile is active).
         self._profile_export_box = QGroupBox("Profile export")
         pex = QHBoxLayout(self._profile_export_box)
@@ -4563,6 +6018,7 @@ class ARSYSDock(QMainWindow):
 
     def schedule_filter(self):
         self._filter_timer.start(120)
+        self._touch_state()
 
     def import_csv(self):
         dlg = importer.ImportCsvDialog(self)
@@ -4584,15 +6040,17 @@ class ARSYSDock(QMainWindow):
                     mapping["x"],
                     mapping["y"],
                     mapping["z"],
-                    mapping["group"],
                     p2x_field=mapping.get("p2x") or "",
                     p2y_field=mapping.get("p2y") or "",
                     p2z_field=mapping.get("p2z") or "",
                     p3x_field=mapping.get("p3x") or "",
                     p3y_field=mapping.get("p3y") or "",
                     p3z_field=mapping.get("p3z") or "",
+                    orient_field=mapping.get("orient") or "",
+                    pendent_field=mapping.get("pendent") or "",
                     sheet=sheet,
                 )
+                self._remember_source("import", mapping)
                 self._attach_source(layer, label)
         except Exception as exc:
             QMessageBox.warning(self, "Import", str(exc))
@@ -4601,6 +6059,435 @@ class ARSYSDock(QMainWindow):
         self.iface.messageBar().pushInfo(
             "ARSYSplotQGIS", "Loaded %d points%s." % (layer.featureCount(), extra)
         )
+        self._save_plugin_state()
+
+    def load_refits_file(self):
+        if self.source is None:
+            QMessageBox.information(
+                self,
+                "Refits",
+                "Load excavation points first, then load a .refits file.",
+            )
+            return
+        start = DATA_DIR if os.path.isdir(DATA_DIR) else PLUGIN_DIR
+        if self._refit_path:
+            start = os.path.dirname(self._refit_path) or start
+        path, _flt = QFileDialog.getOpenFileName(
+            self,
+            "Load refits",
+            start,
+            "Refits (*.refits);;All files (*)",
+        )
+        if not path:
+            return
+        self._load_refits_from_path(path, announce=True)
+
+    def _load_refits_from_path(self, path, visible=None, announce=True):
+        """Load ``.refits`` from ``path``; optional ``visible`` id set."""
+        if self.source is None or not path:
+            return False
+        try:
+            records, skipped = R.parse_refits_file(path)
+        except R.RefitsError as exc:
+            if announce:
+                QMessageBox.warning(self, "Refits", str(exc))
+            return False
+        # Same site metres as the point cloud — reject if XY ranges never meet.
+        align_msg = None
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            align_msg = R.xy_alignment_issue(records, L.xyz_extent(self.source))
+        if align_msg:
+            # Do not keep the rejected chains; leave any previously loaded set as-is.
+            if announce:
+                QMessageBox.warning(self, "Refits", align_msg)
+                with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                    self.iface.messageBar().pushWarning("ARSYSplotQGIS", align_msg)
+            return False
+        self._refit_records = records
+        self._refit_path = path
+        all_ids = {rec["id"] for rec in records}
+        if visible is None:
+            self._refit_visible = set(all_ids)
+        else:
+            keep = set(visible) & all_ids
+            self._refit_visible = keep if keep else set(all_ids)
+        chk = getattr(self, "chk_refits_on", None)
+        if chk is not None:
+            chk.blockSignals(True)
+            chk.setChecked(True)
+            chk.blockSignals(False)
+        self._ensure_refit_layers()
+        self._rebuild_refit_layers(refresh=True)
+        self._rebuild_refit_chips()
+        self._set_refit_controls_enabled(True)
+        self._refresh_open_3d()
+        label = os.path.basename(path)
+        extra = " (%d rows skipped)" % len(skipped) if skipped else ""
+        status = "%s — %d refit(s)%s" % (label, len(records), extra)
+        tip = path
+        if skipped:
+            tip = "%s\n%d row(s) skipped." % (path, len(skipped))
+        self.lbl_refits_file.setText(status)
+        self.lbl_refits_file.setToolTip(tip)
+        if announce:
+            self.iface.messageBar().pushInfo(
+                "ARSYSplotQGIS",
+                "Loaded %d refit(s)%s." % (len(records), extra),
+            )
+        self._touch_state()
+        return True
+
+    def clear_refits(self, refresh=True):
+        """Unload refits (new source / reset). Not exposed in the Refits tab UI."""
+        if not isinstance(refresh, bool):
+            refresh = True
+        self._refit_records = []
+        self._refit_path = ""
+        self._refit_visible = set()
+        self._refit_colors = {}
+        for lyr in (
+            self.refit_layer,
+            self.long_refit_layer,
+            self.trans_refit_layer,
+        ):
+            L.release_private(lyr)
+        self.refit_layer = None
+        self.long_refit_layer = None
+        self.trans_refit_layer = None
+        if getattr(self, "btn_refits_load", None) is not None:
+            self._set_refit_controls_enabled(False)
+            chk = getattr(self, "chk_refits_on", None)
+            if chk is not None:
+                chk.blockSignals(True)
+                chk.setChecked(True)
+                chk.blockSignals(False)
+            self.lbl_refits_file.setText("No refits loaded.")
+            self.lbl_refits_file.setToolTip("")
+            self.btn_refits_load.setToolTip(
+                L.html_tooltip(
+                    "Load a **``.refits``** file (id|name|points).",
+                    "Branches: separate directed chains with ``/``.",
+                    "Polylines are drawn on Plan, Long and Trans. They never enter Density (KDE).",
+                )
+            )
+        self._rebuild_refit_chips()
+        if refresh:
+            self._refresh_canvases()
+        self._refresh_open_3d()
+
+
+    def _refits_projected(self):
+        """True when a file is loaded and the On switch projects remountings."""
+        if not getattr(self, "_refit_records", None):
+            return False
+        chk = getattr(self, "chk_refits_on", None)
+        if chk is None:
+            return True
+        return bool(chk.isChecked())
+
+    def _refit_payload_for_3d(self):
+        """Visible remounting chains for the 3D viewer (empty if On is Off)."""
+        if not self._refits_projected():
+            return []
+        dark = getattr(self, "ui_theme", "dark") == "dark"
+        mono = self._refit_node_black()
+        direction = self._refit_direction_on()
+        nodes = self._refit_node_shape() is not None
+        vis = getattr(self, "_refit_visible", None)
+        ranges = self._xyz_filter_ranges()
+        colors = getattr(self, "_refit_colors", {}) or {}
+        out = []
+        for rec in self._refit_records or []:
+            rid = rec.get("id")
+            if vis is not None and rid not in vis:
+                continue
+            if not R.refit_in_xyz(rec, ranges):
+                continue
+            if mono:
+                color = R._mono_ink(dark)
+            else:
+                color = QColor(colors.get(str(rid), QColor("#888888")))
+            for chain in R._record_parts(rec):
+                if len(chain) < 2:
+                    continue
+                pts = []
+                for pt in chain:
+                    try:
+                        pts.append(
+                            (float(pt[0]), float(pt[1]), float(pt[2]))
+                        )
+                    except (TypeError, ValueError, IndexError):
+                        pts = []
+                        break
+                if len(pts) < 2:
+                    continue
+                out.append({
+                    "points": pts,
+                    "color": QColor(color),
+                    "direction": direction,
+                    "nodes": nodes,
+                })
+        return out
+
+    def _refresh_open_3d(self):
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            view3d.refresh_open_views(
+                self.iface,
+                self.source,
+                self.group_field,
+                display_mode=self._draw_mode_for_3d(),
+                arrow_size=self.arrow_size,
+                refits=self._refit_payload_for_3d(),
+                **self._vector_draw_kwargs(),
+                **self._size_kwargs_for_3d(),
+            )
+
+    def _on_refits_on_toggled(self, *_args):
+        if not getattr(self, "_refit_records", None):
+            return
+        self._refresh_canvases()
+        self._refresh_open_3d()
+
+    def _set_refit_controls_enabled(self, on):
+        on = bool(on)
+        for name in (
+            "chk_refits_on",
+            "btn_refits_all",
+            "btn_refits_none",
+            "cmb_refit_line",
+            "spn_refit_width",
+            "chk_refit_direction",
+            "spn_refit_arrow",
+            "cmb_refit_node",
+            "spn_refit_node_dim",
+            "chk_refit_node_black",
+        ):
+            w = getattr(self, name, None)
+            if w is not None:
+                w.setEnabled(on)
+
+    def _refit_line_style(self):
+        cmb = getattr(self, "cmb_refit_line", None)
+        if cmb is None:
+            return "solid"
+        data = cmb.currentData()
+        return data if data else "solid"
+
+    def _refit_width_mm(self):
+        spn = getattr(self, "spn_refit_width", None)
+        if spn is None:
+            return R.WIDTH_MM_DEFAULT
+        return float(spn.value())
+
+    def _refit_direction_on(self):
+        chk = getattr(self, "chk_refit_direction", None)
+        if chk is None:
+            return True
+        return bool(chk.isChecked())
+
+    def _refit_arrow_mm(self):
+        spn = getattr(self, "spn_refit_arrow", None)
+        if spn is None:
+            return R.ARROW_MM_DEFAULT
+        return float(spn.value())
+
+    def _refit_node_shape(self):
+        cmb = getattr(self, "cmb_refit_node", None)
+        if cmb is None:
+            return R.NODE_SHAPE_DEFAULT
+        return cmb.currentData()
+
+    def _refit_node_mm(self):
+        spn = getattr(self, "spn_refit_node_dim", None)
+        if spn is None:
+            return R.NODE_MM_DEFAULT
+        return float(spn.value())
+
+    def _refit_node_black(self):
+        chk = getattr(self, "chk_refit_node_black", None)
+        if chk is None:
+            return False
+        return bool(chk.isChecked())
+
+    def _apply_refit_style(self, refresh=True, for_paper=False):
+        layer = getattr(self, "refit_layer", None)
+        if layer is None:
+            return
+        # Screen Black: white on Dark chrome. Paper/SVG/PNG: always black ink
+        # (white sheet) — same idea as density isolines for_paper.
+        dark_ui = (
+            False
+            if for_paper
+            else (getattr(self, "ui_theme", "dark") == "dark")
+        )
+        self._refit_colors = R.style_by_id(
+            layer,
+            cmap=self._refit_colors,
+            width_mm=self._refit_width_mm(),
+            line_style=self._refit_line_style(),
+            direction=self._refit_direction_on(),
+            arrow_mm=self._refit_arrow_mm(),
+            node_shape=self._refit_node_shape(),
+            node_mm=self._refit_node_mm(),
+            node_black=self._refit_node_black(),
+            dark_ui=dark_ui,
+        )
+        L.copy_renderer(layer, self.long_refit_layer)
+        L.copy_renderer(layer, self.trans_refit_layer)
+        if refresh:
+            self._refresh_canvases()
+
+    def _on_refit_style_changed(self, *_args):
+        if not getattr(self, "_refit_records", None):
+            return
+        self._apply_refit_style(refresh=True)
+        self._refresh_open_3d()
+
+    def _ensure_refit_layers(self):
+        if self.source is None:
+            return
+        crs = self.source.crs()
+        if self.refit_layer is None:
+            self.refit_layer = R.make_plan_layer(
+                self.source.name() + " · refits", crs
+            )
+            L.keep_private(self.refit_layer)
+        if self.long_refit_layer is None:
+            self.long_refit_layer = R.make_section_layer(
+                self.source.name() + " · XZ refits", crs
+            )
+            L.keep_private(self.long_refit_layer)
+        if self.trans_refit_layer is None:
+            self.trans_refit_layer = R.make_section_layer(
+                self.source.name() + " · YZ refits", crs
+            )
+            L.keep_private(self.trans_refit_layer)
+        # Keep overlay CRS locked to the point cloud (heal stale 25831 layers).
+        if crs is not None and crs.isValid():
+            for lyr in (
+                self.refit_layer,
+                self.long_refit_layer,
+                self.trans_refit_layer,
+            ):
+                if lyr is None:
+                    continue
+                with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                    lyr.setCrs(crs)
+
+    def _xyz_filter_ranges(self):
+        """Active Resources XYZ window ``{x,y,z: (lo, hi)}``, or ``None``."""
+        rx = getattr(self, "rng_x", None)
+        ry = getattr(self, "rng_y", None)
+        rz = getattr(self, "rng_z", None)
+        if rx is None or ry is None or rz is None:
+            return None
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            return {
+                "x": rx.values(),
+                "y": ry.values(),
+                "z": rz.values(),
+            }
+        return None
+
+    def _rebuild_refit_layers(self, refresh=True):
+        if not self._refit_records or self.source is None:
+            return
+        self._ensure_refit_layers()
+        vis = self._refit_visible
+        ranges = self._xyz_filter_ranges()
+        R.fill_plan_layer(
+            self.refit_layer,
+            self._refit_records,
+            visible_ids=vis,
+            ranges=ranges,
+        )
+        z_s = self._z_stretch()
+        prof = self._profile_spec()
+        if getattr(self, "_profile_engaged", False) and prof is None:
+            L.clear_section(self.long_refit_layer)
+            L.clear_section(self.trans_refit_layer)
+        else:
+            R.fill_section_layer(
+                self.long_refit_layer,
+                self._refit_records,
+                "long",
+                z_stretch=z_s,
+                profile=prof,
+                visible_ids=vis,
+                ranges=ranges,
+            )
+            R.fill_section_layer(
+                self.trans_refit_layer,
+                self._refit_records,
+                "trans",
+                z_stretch=z_s,
+                profile=prof,
+                visible_ids=vis,
+                ranges=ranges,
+            )
+        self._apply_refit_style(refresh=refresh)
+
+    def _rebuild_refit_chips(self):
+        layout = getattr(self, "refit_layout", None)
+        if layout is None:
+            return
+        while layout.count():
+            item = layout.takeAt(0)
+            w = item.widget()
+            if w:
+                w.deleteLater()
+        self._refit_btns = {}
+        for rec in self._refit_records or []:
+            rid = rec["id"]
+            label = rec["name"] or str(rid)
+            btn = QPushButton(label)
+            btn.setCheckable(True)
+            btn.setChecked(rid in self._refit_visible)
+            btn.setToolTip(L.html_tooltip("Refit **%s** (id %d)" % (label, rid)))
+            btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            color = self._refit_colors.get(str(rid), QColor("#888"))
+            hexcol = css_hex(color)
+            btn.setStyleSheet(
+                "QPushButton { background:%s; color:#fff; text-align:center;"
+                "  font-size:10px; padding:1px 6px; border-radius:3px;"
+                "  min-height:16px; max-height:18px; }"
+                "QPushButton:checked { background:%s; }"
+                "QPushButton:!checked { background:#5a554e; color:#c8c2b8; }"
+                % (hexcol, hexcol)
+            )
+            btn.adjustSize()
+            btn.toggled.connect(lambda _on, i=rid: self._on_refit_chip(i))
+            layout.addWidget(btn)
+            self._refit_btns[rid] = btn
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            self._sync_zoom_controls(rebuild_chips=True)
+
+    def _on_refit_chip(self, rid):
+        btn = (self._refit_btns or {}).get(rid)
+        if btn is None:
+            return
+        if btn.isChecked():
+            self._refit_visible.add(rid)
+        else:
+            self._refit_visible.discard(rid)
+        self._rebuild_refit_layers(refresh=True)
+        self._refresh_open_3d()
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            self._sync_zoom_controls(rebuild_chips=False)
+
+    def _set_all_refits(self, on):
+        if on:
+            self._refit_visible = {rec["id"] for rec in self._refit_records}
+        else:
+            self._refit_visible = set()
+        for rid, btn in (self._refit_btns or {}).items():
+            btn.blockSignals(True)
+            btn.setChecked(on and rid in self._refit_visible)
+            btn.blockSignals(False)
+        self._rebuild_refit_layers(refresh=True)
+        self._refresh_open_3d()
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            self._sync_zoom_controls(rebuild_chips=False)
 
     def load_sample(self):
         path = importer.SAMPLE_CSV
@@ -4609,6 +6496,21 @@ class ARSYSDock(QMainWindow):
                 self, "Sample", "sample.csv was not found in the plugin data/ folder."
             )
             return
+        mapping = {
+            "path": path,
+            "sheet": "",
+            "x": "p1x",
+            "y": "p1y",
+            "z": "p1z",
+            "p2x": "p2x",
+            "p2y": "p2y",
+            "p2z": "p2z",
+            "p3x": "p3x",
+            "p3y": "p3y",
+            "p3z": "p3z",
+            "orient": "",
+            "pendent": "",
+        }
         try:
             with _qgis_busy("ARSYSplotQGIS: loading sample"):
                 layer, skipped = importer.build_pointz_layer(
@@ -4616,7 +6518,6 @@ class ARSYSDock(QMainWindow):
                     "p1x",
                     "p1y",
                     "p1z",
-                    "material",
                     p2x_field="p2x",
                     p2y_field="p2y",
                     p2z_field="p2z",
@@ -4624,6 +6525,7 @@ class ARSYSDock(QMainWindow):
                     p3y_field="p3y",
                     p3z_field="p3z",
                 )
+                self._remember_source("sample", mapping)
                 self._attach_source(layer, "sample.csv")
         except Exception as exc:
             QMessageBox.warning(self, "Sample", str(exc))
@@ -4633,6 +6535,7 @@ class ARSYSDock(QMainWindow):
             "ARSYSplotQGIS",
             "Loaded sample: %d points%s." % (layer.featureCount(), extra),
         )
+        self._save_plugin_state()
 
     def _is_user_layer(self, layer):
         if layer is None or not hasattr(layer, "wkbType"):
@@ -4858,13 +6761,18 @@ class ARSYSDock(QMainWindow):
         name = ""
         with suppress(AttributeError, RuntimeError, TypeError, ValueError):
             name = str(tabs.tabText(index) or "")
-        # Density ↔ Profile exclusive. General / Find do not park them;
-        # General → Redraw does that explicitly.
+        # Density ↔ Profile exclusive. Refits parks both
+        # (points come back). General / Find do not; Redraw does explicitly.
         if name == "Density":
             self._engage_density_mode()
             return
         if name == "Profile":
             self._engage_profile_mode()
+            return
+        if name == "Refits":
+            # Drop KDE + restore Draw → Points; park Profile (keep A/B/Wide).
+            self._profile_turn_density_off()
+            self._suspend_profile_for_density()
             return
         # Leaving Profile while still picking: drop the Plan cue.
         if self._profile_picking and name != "Profile":
@@ -4893,6 +6801,7 @@ class ARSYSDock(QMainWindow):
 
     def _on_redraw_loaded(self):
         """General → Redraw: park Density and Profile; show loaded data."""
+        self._clear_find_selection(keep_query=True)
         self._profile_turn_density_off()
         self._suspend_profile_for_density()
 
@@ -5556,6 +7465,12 @@ class ARSYSDock(QMainWindow):
             self.line_layer,
             self.long_line_layer,
             self.trans_line_layer,
+            self.refit_layer,
+            self.long_refit_layer,
+            self.trans_refit_layer,
+            self.size_layer,
+            self.long_size_layer,
+            self.trans_size_layer,
         ):
             L.release_private(lyr)
         src = self.source
@@ -5565,20 +7480,39 @@ class ARSYSDock(QMainWindow):
             and src.customProperty("arsysplotqgis") == "source"
         ):
             L.release_private(src)
+        if keep_source is None:
+            self.source = None
+            self._source_point_total = 0
         self.long_layer = None
         self.trans_layer = None
         self.line_layer = None
         self.long_line_layer = None
         self.trans_line_layer = None
+        self.refit_layer = None
+        self.long_refit_layer = None
+        self.trans_refit_layer = None
+        self.size_layer = None
+        self.long_size_layer = None
+        self.trans_size_layer = None
+        self._size_fields = None
 
     def _attach_source(self, layer, label, style=None):
         self._drop_plugin_layers(keep_source=layer)
         L.clear_plugin_legend()
         self.source = layer
+        # Memory providers report the same count with/without subsetString, so
+        # cache the unfiltered total once (empty subset) for the status line.
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            layer.setSubsetString("")
+        try:
+            self._source_point_total = int(layer.featureCount())
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            self._source_point_total = 0
         if getattr(self, "btn_to_qgis", None) is not None:
             self.btn_to_qgis.setEnabled(layer is not None and layer.isValid())
-        # New data: drop any previous profile.
+        # New data: drop any previous profile and refits.
         self.clear_profile(rebuild=False)
+        self.clear_refits(refresh=False)
         if layer.customProperty("arsysplotqgis") == "source":
             L.keep_private(layer)
         style = style or {}
@@ -5586,6 +7520,7 @@ class ARSYSDock(QMainWindow):
         if style.get("field"):
             self.group_field = style["field"]
         else:
+            # Prefer material (empty cells already stored as (empty)).
             self.group_field = L.guess_group_field(layer)
         imported_size = style.get("size")
         if imported_size:
@@ -5610,17 +7545,47 @@ class ARSYSDock(QMainWindow):
         self.trans_line_layer = L.make_section_line_layer(
             layer.name() + " · YZ vec", layer.crs(), layer.fields()
         )
+        self._size_fields = L.resolve_size_fields(layer)
+        self.size_layer = None
+        self.long_size_layer = None
+        self.trans_size_layer = None
+        if self._size_fields:
+            self.size_layer = L.make_size_layer(
+                layer.name() + " · size", layer.crs(), layer.fields()
+            )
+            self.long_size_layer = L.make_size_layer(
+                layer.name() + " · XZ size",
+                layer.crs(),
+                layer.fields(),
+                section=True,
+            )
+            self.trans_size_layer = L.make_size_layer(
+                layer.name() + " · YZ size",
+                layer.crs(),
+                layer.fields(),
+                section=True,
+            )
         for lyr in (
             self.long_layer,
             self.trans_layer,
             self.line_layer,
             self.long_line_layer,
             self.trans_line_layer,
+            self.size_layer,
+            self.long_size_layer,
+            self.trans_size_layer,
         ):
             L.keep_private(lyr)
         self.display_mode = "points"
         self._user_picked_draw = False
         self.btn_draw_points.setChecked(True)
+        chk_size = getattr(self, "chk_size", None)
+        if chk_size is not None:
+            chk_size.blockSignals(True)
+            chk_size.setChecked(False)
+            chk_size.setEnabled(bool(self._size_fields))
+            chk_size.blockSignals(False)
+        self._sync_size_transparent_enabled()
         self.lbl_file.setText(label)
         self.btn_3d.setEnabled(True)
         self.btn_reset.setEnabled(True)
@@ -5685,15 +7650,7 @@ class ARSYSDock(QMainWindow):
         self._rebuild_group_buttons()
         self._set_all_groups(True)
         if self.line_layer is not None:
-            L.style_lines_by_group(
-                self.line_layer,
-                self.group_field,
-                width=self._line_width(),
-                head=self.arrow_size,
-                cmap=self.colors,
-            )
-            L.copy_renderer(self.line_layer, self.long_line_layer)
-            L.copy_renderer(self.line_layer, self.trans_line_layer)
+            self._style_vector_lines()
         self.schedule_filter()
 
     def _style_maps(self):
@@ -5728,6 +7685,8 @@ class ARSYSDock(QMainWindow):
         )
         # style_by_group writes paper mm; soften glyphs for the live canvases.
         self._apply_point_sizes(for_paper=False)
+        if self._size_mode_on() and self.size_layer is not None:
+            self._apply_size_style()
 
     def load_style_file(self):
         start = DATA_DIR if os.path.isdir(DATA_DIR) else PLUGIN_DIR
@@ -5742,31 +7701,14 @@ class ARSYSDock(QMainWindow):
         )
         if not path:
             return
-        try:
-            book = SF.load_style_file(path)
-        except (OSError, UnicodeError, ValueError, TypeError) as exc:
-            QMessageBox.warning(self, "Style", str(exc))
+        if not self._load_style_path(path, announce=True):
             return
-        self._style_book = book
-        self.btn_style_clear.setEnabled(True)
+        book = getattr(self, "_style_book", None) or {}
         if self.source is not None:
-            self._rebuild_group_buttons()
             self._set_all_groups(True)
-            if self.line_layer is not None:
-                L.style_lines_by_group(
-                    self.line_layer,
-                    self.group_field,
-                    width=self._line_width(),
-                    head=self.arrow_size,
-                    cmap=self.colors,
-                )
-                L.copy_renderer(self.line_layer, self.long_line_layer)
-                L.copy_renderer(self.line_layer, self.trans_line_layer)
-            self.schedule_filter()
-        msg = SF.summary_message(book, self.group_field if self.source else None)
         warns = list(book.get("warnings") or [])
-        self.iface.messageBar().pushInfo("ARSYSplotQGIS", msg)
         if warns:
+            msg = SF.summary_message(book, self.group_field if self.source else None)
             preview = "\n".join(warns[:12])
             if len(warns) > 12:
                 preview += "\n… (%d more)" % (len(warns) - 12)
@@ -5775,25 +7717,19 @@ class ARSYSDock(QMainWindow):
                 "Style warnings",
                 "%s\n\n%s" % (msg, preview),
             )
+        self._save_plugin_state()
 
     def clear_style_file(self):
         self._style_book = None
         self._style_shapes = {}
         self.btn_style_clear.setEnabled(False)
+        self._touch_state()
         if self.source is None:
             return
         self._rebuild_group_buttons()
         self._set_all_groups(True)
         if self.line_layer is not None:
-            L.style_lines_by_group(
-                self.line_layer,
-                self.group_field,
-                width=self._line_width(),
-                head=self.arrow_size,
-                cmap=self.colors,
-            )
-            L.copy_renderer(self.line_layer, self.long_line_layer)
-            L.copy_renderer(self.line_layer, self.trans_line_layer)
+            self._style_vector_lines()
         self.schedule_filter()
         self.iface.messageBar().pushInfo("ARSYSplotQGIS", "Style cleared.")
 
@@ -5837,6 +7773,8 @@ class ARSYSDock(QMainWindow):
             self.group_layout.addWidget(btn)
             self._group_btns[val] = btn
         self.active_groups = set(values)
+        self._group_before_none = None
+        self._sync_group_none_switch()
         QTimer.singleShot(0, self._fit_group_chip_area)
         self._sync_measure_stroke()
         self._sync_zoom_controls(rebuild_chips=True)
@@ -5888,25 +7826,77 @@ class ARSYSDock(QMainWindow):
         btn = self._group_btns.get(val)
         if btn is None:
             return
+        before = set(self.active_groups)
         if btn.isChecked():
             self.active_groups.add(val)
         else:
             self.active_groups.discard(val)
+        # Last chip cleared by hand → stash that selection for None Off.
+        if before and not self.active_groups:
+            self._group_before_none = before
+        elif self.active_groups:
+            self._group_before_none = None
+        self._sync_group_none_switch()
+        self._sync_measure_stroke()
+        self.schedule_filter()
+        self._sync_zoom_controls(rebuild_chips=False)
+
+    def _on_group_none_toggled(self, on):
+        """None On hides every group (stashing the selection); Off restores it."""
+        btns = getattr(self, "_group_btns", None) or {}
+        if on:
+            if self.active_groups:
+                self._group_before_none = set(self.active_groups)
+            self._apply_group_visibility(set())
+            return
+        stash = getattr(self, "_group_before_none", None)
+        self._group_before_none = None
+        if stash:
+            want = set(stash) & set(btns)
+            if not want:
+                want = set(btns)
+        else:
+            want = set(btns)
+        self._apply_group_visibility(want)
+
+    def _sync_group_none_switch(self):
+        chk = getattr(self, "chk_group_none", None)
+        if chk is None:
+            return
+        btns = getattr(self, "_group_btns", None) or {}
+        if not btns:
+            none_on = False
+        else:
+            none_on = len(self.active_groups) == 0
+        chk.blockSignals(True)
+        chk.setChecked(none_on)
+        chk.blockSignals(False)
+
+    def _apply_group_visibility(self, active):
+        """Set chip checked state to ``active`` and refresh filters / zooms."""
+        btns = getattr(self, "_group_btns", None) or {}
+        active = set(active) & set(btns)
+        for val, btn in btns.items():
+            want = val in active
+            if btn.isChecked() == want:
+                continue
+            btn.blockSignals(True)
+            btn.setChecked(want)
+            btn.blockSignals(False)
+        self.active_groups = active
+        self._sync_group_none_switch()
         self._sync_measure_stroke()
         self.schedule_filter()
         self._sync_zoom_controls(rebuild_chips=False)
 
     def _set_all_groups(self, on):
+        self._group_before_none = None
         if not getattr(self, "_group_btns", None):
+            self._sync_group_none_switch()
             return
-        for val, btn in self._group_btns.items():
-            btn.blockSignals(True)
-            btn.setChecked(on)
-            btn.blockSignals(False)
-        self.active_groups = set(self._group_btns) if on else set()
-        self._sync_measure_stroke()
-        self.schedule_filter()
-        self._sync_zoom_controls(rebuild_chips=False)
+        self._apply_group_visibility(
+            set(self._group_btns) if on else set()
+        )
 
     def _reset_range_bounds(self):
         if not self.source:
@@ -5937,6 +7927,15 @@ class ARSYSDock(QMainWindow):
         self.chk_adaptive.blockSignals(True)
         self.chk_adaptive.setChecked(False)
         self.chk_adaptive.blockSignals(False)
+        if getattr(self, "chk_size", None) is not None:
+            self.chk_size.blockSignals(True)
+            self.chk_size.setChecked(False)
+            self.chk_size.blockSignals(False)
+        if getattr(self, "chk_size_transparent", None) is not None:
+            self.chk_size_transparent.blockSignals(True)
+            self.chk_size_transparent.setChecked(False)
+            self.chk_size_transparent.blockSignals(False)
+            self._sync_size_transparent_enabled()
         self.z_step = None
         if getattr(self, "cmb_z_step", None) is not None:
             self.cmb_z_step.blockSignals(True)
@@ -5977,6 +7976,8 @@ class ARSYSDock(QMainWindow):
                 btn.setChecked(True)
                 btn.blockSignals(False)
             self.active_groups = set(self._group_btns)
+        self._group_before_none = None
+        self._sync_group_none_switch()
         self._sync_zoom_controls(rebuild_chips=False)
         self._clear_measure()
         self.reset_ranges()
@@ -6003,6 +8004,8 @@ class ARSYSDock(QMainWindow):
                         keep_camera=False,
                         display_mode=self._draw_mode_for_3d(),
                         arrow_size=self.arrow_size,
+                        **self._vector_draw_kwargs(),
+                        **self._size_kwargs_for_3d(),
                     )
 
     def _fit_main_views(self):
@@ -6121,6 +8124,112 @@ class ARSYSDock(QMainWindow):
             return
         self._fit_full_extent_views()
         QTimer.singleShot(0, self._fit_full_extent_views)
+
+    def _size_mode_on(self):
+        chk = getattr(self, "chk_size", None)
+        return bool(chk is not None and chk.isChecked() and self._size_fields)
+
+    def _size_transparent_on(self):
+        chk = getattr(self, "chk_size_transparent", None)
+        return bool(chk is not None and chk.isChecked())
+
+    def _sync_size_transparent_enabled(self):
+        chk = getattr(self, "chk_size_transparent", None)
+        if chk is None:
+            return
+        # Transparent only applies while Size boxes are drawn.
+        can = bool(self._size_fields) and self._size_mode_on()
+        chk.setEnabled(can)
+        if not can:
+            # Off when Size is Off so the next Size On starts opaque.
+            chk.blockSignals(True)
+            chk.setChecked(False)
+            chk.blockSignals(False)
+
+    def _vector_size_on_top(self):
+        """Opaque Size: draw shafts on the box top face (not the ground base)."""
+        return bool(self._size_mode_on() and not self._size_transparent_on())
+
+    def _on_size_toggled(self, on):
+        self._touch_state()
+        if self.source is None or not self._size_fields:
+            return
+        self._sync_size_transparent_enabled()
+        if on:
+            self._rebuild_size_layers(refresh=False)
+        # Size On/Off moves vectors between base and top face.
+        self._rebuild_vector_layers(refresh=True)
+        self._refresh_open_3d()
+
+    def _on_size_transparent_toggled(self, _on=False):
+        self._touch_state()
+        if self.source is None or not self._size_fields:
+            return
+        if self._size_mode_on() and self.size_layer is not None:
+            self._apply_size_style()
+        # Opaque ↔ transparent also switches vector base vs top-face placement.
+        self._rebuild_vector_layers(refresh=True)
+        self._refresh_open_3d()
+
+    def _size_kwargs_for_3d(self):
+        """Pass General → Point → Size state into the open 3D window."""
+        on = self._size_mode_on()
+        return {
+            "size_fields": self._size_fields if on else None,
+            "size_on": on,
+            "size_transparent": bool(on and self._size_transparent_on()),
+        }
+
+    def _rebuild_size_layers(self, refresh=True):
+        if not self._size_fields or self.source is None:
+            return
+        if self.size_layer is None:
+            return
+        L.rebuild_size_plan(self.source, self.size_layer, self._size_fields)
+        z_s = self._z_stretch()
+        prof = self._profile_spec()
+        if getattr(self, "_profile_engaged", False) and prof is None:
+            L.clear_section(self.long_size_layer)
+            L.clear_section(self.trans_size_layer)
+        else:
+            L.rebuild_size_section(
+                self.source,
+                self.long_size_layer,
+                self._size_fields,
+                "long",
+                z_stretch=z_s,
+                profile=prof,
+            )
+            L.rebuild_size_section(
+                self.source,
+                self.trans_size_layer,
+                self._size_fields,
+                "trans",
+                z_stretch=z_s,
+                profile=prof,
+            )
+        self._apply_size_style()
+        if refresh:
+            self._refresh_canvases()
+
+    def _apply_size_style(self):
+        """Restyle Size boxes; opaque unless Transparent is On."""
+        if self.size_layer is None:
+            return
+        values = (
+            list(self._group_btns)
+            if getattr(self, "_group_btns", None)
+            else None
+        )
+        L.style_size_by_group(
+            self.size_layer,
+            self.group_field,
+            cmap=self.colors,
+            values=values,
+            opaque=not self._size_transparent_on(),
+        )
+        L.copy_renderer(self.size_layer, self.long_size_layer)
+        L.copy_renderer(self.size_layer, self.trans_size_layer)
 
     def _on_axis_grid_toggled(self, on):
         self.chk_axis_grid._user_set = True
@@ -6270,6 +8379,10 @@ class ARSYSDock(QMainWindow):
             L.clear_section(self.trans_layer)
             L.clear_section(self.long_line_layer)
             L.clear_section(self.trans_line_layer)
+            L.clear_section(self.long_refit_layer)
+            L.clear_section(self.trans_refit_layer)
+            L.clear_section(self.long_size_layer)
+            L.clear_section(self.trans_size_layer)
         else:
             L.rebuild_section(
                 self.source,
@@ -6287,65 +8400,23 @@ class ARSYSDock(QMainWindow):
             )
         L.copy_renderer(self.source, self.long_layer)
         L.copy_renderer(self.source, self.trans_layer)
-        vec_fixed = bool(getattr(self, "vector_fixed", False))
-        vec_cm = float(
-            getattr(self, "vector_len_cm", L.VECTOR_LEN_CM_DEFAULT)
-            or L.VECTOR_LEN_CM_DEFAULT
-        )
-        nvec = L.rebuild_vectors(
-            self.source,
-            self.line_layer,
-            fixed=vec_fixed,
-            fixed_cm=vec_cm,
-        )
-        if not (getattr(self, "_profile_engaged", False) and prof is None):
-            L.rebuild_section_lines(
-                self.source,
-                self.long_line_layer,
-                "long",
-                z_stretch=z_s,
-                profile=prof,
-                fixed=vec_fixed,
-                fixed_cm=vec_cm,
-            )
-            L.rebuild_section_lines(
-                self.source,
-                self.trans_line_layer,
-                "trans",
-                z_stretch=z_s,
-                profile=prof,
-                fixed=vec_fixed,
-                fixed_cm=vec_cm,
-            )
-        L.style_lines_by_group(
-            self.line_layer,
-            self.group_field,
-            width=self._line_width(),
-            head=self.arrow_size,
-            values=list(self._group_btns)
-            if getattr(self, "_group_btns", None)
-            else None,
-            cmap=self.colors,
-        )
-        L.copy_renderer(self.line_layer, self.long_line_layer)
-        L.copy_renderer(self.line_layer, self.trans_line_layer)
+        nvec = self._rebuild_vector_layers(refresh=False)
+        self._rebuild_refit_layers(refresh=False)
+        if self._size_mode_on():
+            self._rebuild_size_layers(refresh=False)
         self._sync_draw_buttons()
-        vis = self.source.featureCount()
-        total = self.source.dataProvider().featureCount()
+        vis = int(self.source.featureCount())
+        total = int(getattr(self, "_source_point_total", 0) or 0)
+        if total < vis:
+            # Safety if total was never cached (or layer grew).
+            total = vis
         self.lbl_count.setText("%d / %d points · %d vectors" % (vis, total, nvec))
         if self.density_on:
             if not self._dens_params_user:
                 self._auto_density_params(rebuild=False)
             self._rebuild_density(refresh=False)
         self._refresh_canvases()
-        view3d.refresh_open_views(
-            self.iface,
-            self.source,
-            self.group_field,
-            display_mode=self._draw_mode_for_3d(),
-            arrow_size=self.arrow_size,
-            **self._vector_draw_kwargs(),
-        )
+        self._refresh_open_3d()
         self._sync_z_stretch_overlays()
         if prof is not None:
             self._maybe_autostretch_profile_z()
@@ -6530,6 +8601,10 @@ class ARSYSDock(QMainWindow):
                 L.clear_section(self.trans_layer)
                 L.clear_section(self.long_line_layer)
                 L.clear_section(self.trans_line_layer)
+                L.clear_section(self.long_refit_layer)
+                L.clear_section(self.trans_refit_layer)
+                L.clear_section(self.long_size_layer)
+                L.clear_section(self.trans_size_layer)
             else:
                 L.rebuild_section(
                     self.source,
@@ -6545,33 +8620,12 @@ class ARSYSDock(QMainWindow):
                     z_stretch=z_s,
                     profile=prof,
                 )
-                vec_fixed = bool(getattr(self, "vector_fixed", False))
-                vec_cm = float(
-                    getattr(self, "vector_len_cm", L.VECTOR_LEN_CM_DEFAULT)
-                    or L.VECTOR_LEN_CM_DEFAULT
-                )
-                L.rebuild_section_lines(
-                    self.source,
-                    self.long_line_layer,
-                    "long",
-                    z_stretch=z_s,
-                    profile=prof,
-                    fixed=vec_fixed,
-                    fixed_cm=vec_cm,
-                )
-                L.rebuild_section_lines(
-                    self.source,
-                    self.trans_line_layer,
-                    "trans",
-                    z_stretch=z_s,
-                    profile=prof,
-                    fixed=vec_fixed,
-                    fixed_cm=vec_cm,
-                )
+                self._rebuild_vector_layers(refresh=False)
             L.copy_renderer(self.source, self.long_layer)
             L.copy_renderer(self.source, self.trans_layer)
-            L.copy_renderer(self.line_layer, self.long_line_layer)
-            L.copy_renderer(self.line_layer, self.trans_line_layer)
+            self._rebuild_refit_layers(refresh=False)
+            if self._size_mode_on():
+                self._rebuild_size_layers(refresh=False)
             self._sync_z_stretch_overlays()
             self._clear_cross_hover()
             dens = getattr(self, "_density_timer", None)
@@ -7002,6 +9056,19 @@ class ARSYSDock(QMainWindow):
                 tabs.setCurrentIndex(i)
                 return
 
+    def _arm_find_selection_timeout(self):
+        """Restart the 15 s idle timer that clears the green ring."""
+        t = getattr(self, "_find_sel_timer", None)
+        if t is None:
+            return
+        t.stop()
+        t.start(15000)
+
+    def _on_find_selection_timeout(self):
+        if self._selected_fid is None:
+            return
+        self._clear_find_selection(keep_query=True)
+
     def _select_find_hit(self, fid, xyz, attrs, show_tab=False):
         self._selected_fid = fid
         self._selected_xyz = xyz
@@ -7013,6 +9080,7 @@ class ARSYSDock(QMainWindow):
         if btn is not None:
             btn.setEnabled(True)
             btn.show()
+        self._arm_find_selection_timeout()
         self._ensure_point_in_view(xyz)
         if show_tab:
             self._show_find_tab()
@@ -7023,7 +9091,14 @@ class ARSYSDock(QMainWindow):
             return
         if getattr(self, "_measure_on", False):
             return
+        # Profile pick (A/B) owns the click — never open Find alongside it.
         if getattr(self, "_profile_picking", None) in ("A", "B"):
+            return
+        ov = getattr(pane, "overlay", None)
+        if ov is not None and getattr(ov, "_suppress_point_click", False):
+            return
+        # Draw → None: points are hidden — do not select “ghost” features.
+        if getattr(self, "display_mode", "points") == "none":
             return
         map_xy = self._pane_map_xy(pane, px, py)
         if map_xy is None:
@@ -7031,7 +9106,7 @@ class ARSYSDock(QMainWindow):
         hit = self._hit_source_feature(pane, map_xy[0], map_xy[1])
         if hit is None:
             return
-        x, y, z, fid, attrs = hit
+        x, y, z, fid, attrs = hit[0], hit[1], hit[2], hit[3], hit[4]
         self._select_find_hit(fid, (x, y, z), attrs, show_tab=True)
 
     def _fill_find_detail(self, attrs):
@@ -7096,6 +9171,9 @@ class ARSYSDock(QMainWindow):
             scroll.show()
 
     def _clear_find_selection(self, keep_query=True):
+        t = getattr(self, "_find_sel_timer", None)
+        if t is not None:
+            t.stop()
         self._selected_fid = None
         self._selected_xyz = None
         self._selected_attrs = None
@@ -7723,11 +9801,27 @@ class ARSYSDock(QMainWindow):
             return preferred
         return names[:8]
 
-    def _fill_point_info_card(self, attrs):
+    def _fill_point_info_card(self, attrs, kind=None):
         card = getattr(self, "_point_info_card", None)
         if card is None or not attrs:
             return
+        kind = kind or getattr(self, "_hover_kind", None) or "point"
+        card.apply_theme("refit" if kind == "refit" else "point")
         self._sync_point_info_flags()
+        if kind == "refit":
+            if self.point_info_large:
+                # Whole remounting: name, n, file points cell — not the hovered node.
+                card.set_refit_summary(
+                    attrs.get("name"),
+                    attrs.get("n"),
+                    attrs.get("points_text") or "",
+                )
+            else:
+                # Compact: hovered vertex only (id / name / n / x y z).
+                order = ("id", "name", "n", "x", "y", "z")
+                pairs = [(k, attrs.get(k)) for k in order if k in attrs]
+                card.set_rows(pairs, two_columns=False)
+            return
         names = self._loaded_field_names(attrs)
         headers = self._point_info_headers(names)
         # Keep X/Y/Z together at the top so Large does not bury them.
@@ -7756,6 +9850,7 @@ class ARSYSDock(QMainWindow):
     def _clear_cross_hover(self):
         self._hover_xyz = None
         self._hover_fid = None
+        self._hover_kind = None
         # Keep _hover_attrs / _hover_px_py so Large info can rebuild after a click
         # in the Options panel (mouse leave clears the mark but not the last hit).
         self._hover_source_pane = None
@@ -7820,8 +9915,15 @@ class ARSYSDock(QMainWindow):
             return "long"
         return None
 
+    def _points_drawn(self):
+        """True when excavation point symbols are visible (not Draw → None/Vectors)."""
+        return getattr(self, "display_mode", "points") in ("points", "both")
+
     def _hit_source_feature(self, pane, map_x, map_y):
-        """Nearest filtered source point: ``(x, y, z, fid, attrs)`` or None."""
+        """Nearest filtered source point: ``(x, y, z, fid, attrs, d2)`` or None."""
+        # Hidden points must not produce ghost hits (Draw → None / Vectors-only).
+        if not self._points_drawn():
+            return None
         src = self.source
         if src is None or src.featureCount() < 1:
             return None
@@ -7898,7 +10000,69 @@ class ARSYSDock(QMainWindow):
                 attrs["p1x"] = x
                 attrs["p1y"] = y
                 attrs["p1z"] = z
-                best = (x, y, z, feat.id(), attrs)
+                best = (x, y, z, feat.id(), attrs, d2)
+        return best
+
+    def _hit_refit_vertex(self, pane, map_x, map_y):
+        """Nearest visible refit vertex: ``(x, y, z, fid, attrs, d2)`` or None."""
+        if not self._refits_projected():
+            return None
+        records = getattr(self, "_refit_records", None) or []
+        if not records:
+            return None
+        key = self._pane_view_key(pane)
+        if key is None:
+            return None
+        vis = getattr(self, "_refit_visible", None)
+        stretch = self._z_stretch() if key in ("long", "trans") else 1.0
+        tol = self._hover_tol_map(pane)
+        tol2 = tol * tol
+        best = None
+        best_d2 = tol2
+        prof = self._profile_spec()
+        for rec in records:
+            rid = rec.get("id")
+            if vis is not None and rid not in vis:
+                continue
+            if (
+                prof is not None
+                and key in ("long", "trans")
+                and not R.refit_in_profile(rec, prof)
+            ):
+                continue
+            name = rec.get("name") or str(rid)
+            for vi, pt in enumerate(rec.get("points") or []):
+                x, y, z = float(pt[0]), float(pt[1]), float(pt[2])
+                if prof is not None and key in ("long", "trans"):
+                    if key == "long":
+                        uv = P.to_uv(x, y, prof["frame"])
+                        if uv is None:
+                            continue
+                        h = P.long_h_from_uv(uv[0], prof["frame"])
+                    else:
+                        h = P.trans_h_from_xy(x, y, prof["frame"])
+                    if h is None:
+                        continue
+                    d2 = (h - map_x) ** 2 + (z * stretch - map_y) ** 2
+                elif key == "plan":
+                    d2 = (x - map_x) ** 2 + (y - map_y) ** 2
+                elif key == "long":
+                    d2 = (x - map_x) ** 2 + (z * stretch - map_y) ** 2
+                else:
+                    d2 = (y - map_x) ** 2 + (z * stretch - map_y) ** 2
+                if d2 <= best_d2:
+                    best_d2 = d2
+                    n_pts = len(rec.get("points") or [])
+                    attrs = {
+                        "id": rid,
+                        "name": name,
+                        "n": n_pts,
+                        "x": x,
+                        "y": y,
+                        "z": z,
+                        "points_text": rec.get("points_text") or "",
+                    }
+                    best = (x, y, z, ("refit", rid, vi), attrs, d2)
         return best
 
     def _hover_map_for_pane(self, pane, xyz):
@@ -7956,7 +10120,10 @@ class ARSYSDock(QMainWindow):
             other.overlay.set_cross_hover(mxy[0], mxy[1], role)
 
     def _apply_pane_hover_at(self, pane, px, py):
-        if self.source is None or not self._hover_tracking_on():
+        if not self._hover_tracking_on():
+            self._clear_cross_hover()
+            return
+        if self.source is None and not (getattr(self, "_refit_records", None) or []):
             self._clear_cross_hover()
             return
         # Ignore hover while panning this pane.
@@ -7967,20 +10134,34 @@ class ARSYSDock(QMainWindow):
         if map_xy is None:
             self._clear_cross_hover()
             return
-        hit = self._hit_source_feature(pane, map_xy[0], map_xy[1])
+        hit_pt = self._hit_source_feature(pane, map_xy[0], map_xy[1])
+        hit_rf = self._hit_refit_vertex(pane, map_xy[0], map_xy[1])
+        hit = None
+        kind = None
+        if hit_pt is not None and hit_rf is not None:
+            if hit_rf[5] < hit_pt[5]:
+                hit, kind = hit_rf, "refit"
+            else:
+                hit, kind = hit_pt, "point"
+        elif hit_rf is not None:
+            hit, kind = hit_rf, "refit"
+        elif hit_pt is not None:
+            hit, kind = hit_pt, "point"
         if hit is None:
             self._clear_cross_hover()
             return
-        x, y, z, fid, attrs = hit
+        x, y, z, fid, attrs = hit[0], hit[1], hit[2], hit[3], hit[4]
         xyz = (x, y, z)
         same = (
             self._hover_fid == fid
+            and self._hover_kind == kind
             and self._hover_source_pane is pane
             and not getattr(self, "_point_info_dirty", False)
         )
         self._hover_xyz = xyz
         self._hover_fid = fid
         self._hover_attrs = attrs
+        self._hover_kind = kind
         self._hover_source_pane = pane
         self._hover_last_pane = pane
         self._hover_px_py = (float(px), float(py))
@@ -7989,7 +10170,7 @@ class ARSYSDock(QMainWindow):
         if self.point_info:
             self._sync_point_info_flags()
             # Always rebuild: Large/small must refresh even on the same feature.
-            self._fill_point_info_card(attrs)
+            self._fill_point_info_card(attrs, kind=kind)
             self._point_info_dirty = False
             self._place_point_info_card(pane, px, py)
         else:
@@ -8026,6 +10207,7 @@ class ARSYSDock(QMainWindow):
         self.point_size = max(0.0, min(10.0, int(value) / 100.0))
         self.lbl_size.setText("%.2f mm" % self.point_size)
         self._sync_zoom_controls(rebuild_chips=False)
+        self._touch_state()
         if self.source is None:
             return
         self._apply_point_sizes(for_paper=False)
@@ -8107,18 +10289,7 @@ class ARSYSDock(QMainWindow):
             return
         # Full restyle (not only mutate symbol layers): after Fixed rebuilds the
         # geometries, in-place MarkerLine size updates can look like a no-op.
-        L.style_lines_by_group(
-            self.line_layer,
-            self.group_field,
-            width=self._line_width(),
-            head=self.arrow_size,
-            values=list(self._group_btns)
-            if getattr(self, "_group_btns", None)
-            else None,
-            cmap=self.colors,
-        )
-        L.copy_renderer(self.line_layer, self.long_line_layer)
-        L.copy_renderer(self.line_layer, self.trans_line_layer)
+        self._style_vector_lines()
         self.plan.canvas.refresh()
         self.longp.canvas.refresh()
         self.transp.canvas.refresh()
@@ -8190,14 +10361,7 @@ class ARSYSDock(QMainWindow):
             self._drop_density_layers()
             self._refresh_canvases()
             self._refresh_density_scale()
-        view3d.refresh_open_views(
-            self.iface,
-            self.source,
-            self.group_field,
-            display_mode=self._draw_mode_for_3d(),
-            arrow_size=self.arrow_size,
-            **self._vector_draw_kwargs(),
-        )
+        self._refresh_open_3d()
 
     def _set_density_mode(self, mode):
         self.density_mode = mode
@@ -8277,6 +10441,59 @@ class ARSYSDock(QMainWindow):
     def _density_invert(self):
         return bool(getattr(self, "density_invert", False))
 
+    def _density_custom_on(self):
+        return self._density_scheme() == D.CUSTOM_SCHEME
+
+    def _apply_custom_colors_from_buttons(self):
+        b0 = getattr(self, "btn_dens_c0", None)
+        b1 = getattr(self, "btn_dens_c1", None)
+        if b0 is None or b1 is None:
+            return
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            D.set_custom_colors(b0.color(), b1.color())
+
+    def _load_custom_colors_to_buttons(self, hex0=None, hex1=None):
+        """Push saved / module Custom colours into the Resources pickers."""
+        if hex0 or hex1:
+            D.set_custom_colors(hex0, hex1)
+        c0, c1 = D.custom_colors()
+        for btn, col in (
+            (getattr(self, "btn_dens_c0", None), c0),
+            (getattr(self, "btn_dens_c1", None), c1),
+        ):
+            if btn is None:
+                continue
+            btn.blockSignals(True)
+            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                btn.setColor(col)
+            btn.blockSignals(False)
+
+    def _sync_custom_color_row(self):
+        row = getattr(self, "_dens_custom_row", None)
+        if row is None:
+            return
+        bar = getattr(self, "_dens_scale", None)
+        show = bool(
+            self._density_custom_on()
+            and self.density_on
+            and bar is not None
+            and bar.isVisible()
+        )
+        row.setVisible(show)
+        for w in (
+            getattr(self, "btn_dens_c0", None),
+            getattr(self, "btn_dens_c1", None),
+        ):
+            if w is not None:
+                w.setEnabled(show)
+
+    def _on_custom_density_color(self, *_args):
+        self._apply_custom_colors_from_buttons()
+        self._refresh_scheme_icons()
+        self._touch_state()
+        if self.density_on and self._density_custom_on():
+            self._restyle_density_colours()
+
     def _refresh_scheme_icons(self):
         inv = self._density_invert()
         cmb = getattr(self, "cmb_dens_scheme", None)
@@ -8292,6 +10509,7 @@ class ARSYSDock(QMainWindow):
     def _on_density_invert(self, on):
         self.density_invert = bool(on)
         self._refresh_scheme_icons()
+        self._touch_state()
         if self.density_on:
             self._apply_density_stretch()
 
@@ -8482,6 +10700,7 @@ class ARSYSDock(QMainWindow):
             bar.clear()
             if inv is not None:
                 inv.hide()
+            self._sync_custom_color_row()
             return
         rst = self._plan_density_raster() or self._first_density_raster()
         legend = D.heatmap_legend(rst) if rst is not None else None
@@ -8489,10 +10708,15 @@ class ARSYSDock(QMainWindow):
         if inv is not None:
             inv.setVisible(bar.isVisible())
             inv.setEnabled(bool(self.density_on and self.source is not None))
+        self._sync_custom_color_row()
 
-    def _on_density_scheme(self, *_args):
+    def _restyle_density_colours(self):
+        """Re-apply Colour / Invert / Custom ramp to open density layers."""
         if not self.density_on:
+            self._sync_custom_color_row()
             return
+        if self._density_custom_on():
+            self._apply_custom_colors_from_buttons()
         scheme = self._density_scheme()
         opacity = max(0.15, self.sld_dens_op.value() / 100.0)
         with_heat = self.density_mode in ("heatmap", "both")
@@ -8529,6 +10753,12 @@ class ARSYSDock(QMainWindow):
             self.transp.canvas.refresh()
             self._refresh_zooms()
             self._refresh_density_scale()
+        else:
+            self._sync_custom_color_row()
+
+    def _on_density_scheme(self, *_args):
+        self._touch_state()
+        self._restyle_density_colours()
 
     def _density_labels_on(self):
         return bool(self.chk_dens_labels.isChecked())
@@ -8736,8 +10966,26 @@ class ARSYSDock(QMainWindow):
             return "trans", self.trans_layer
         return None, None
 
+    def _refit_layer_for_pane(self, pane):
+        if not self._refits_projected():
+            return None
+        key, _pts = self._pane_key_and_points(pane)
+        if key == "plan":
+            return self.refit_layer
+        if key == "long":
+            return self.long_refit_layer
+        if key == "trans":
+            return self.trans_refit_layer
+        return None
+
     def _pane_fit_layers(self, pane):
-        """Point (and visible vector) layers that define the data footprint."""
+        """Point (and visible vector) layers that define the data footprint.
+
+        Refits are drawn on top but must **not** drive the frame / Z span —
+        deep remountings (e.g. L1↔L2) would otherwise stretch or clip the
+        excavation cloud when Fit / Adaptive / refresh re-frames the pane.
+        Size boxes stay on the excavation footprint (same P1 centres).
+        """
         key, pts = self._pane_key_and_points(pane)
         if key == "plan":
             lines = self.line_layer
@@ -8754,8 +11002,25 @@ class ARSYSDock(QMainWindow):
             out.append(lines)
         return out
 
+    def _size_layer_for_pane(self, pane):
+        if not self._size_mode_on():
+            return None
+        key, _pts = self._pane_key_and_points(pane)
+        if key == "plan":
+            return self.size_layer
+        if key == "long":
+            return self.long_size_layer
+        if key == "trans":
+            return self.trans_size_layer
+        return None
+
     def _pane_draw_layers(self, pane):
-        """Points / vectors only (no density) for the current Draw mode."""
+        """Points / size boxes / vectors for the current Draw mode.
+
+        QgsMapCanvas: first layer = topmost. Size boxes replace points; when
+        both Size and vectors are drawn, vectors sit **above** the boxes so
+        opaque fills do not hide the shafts/arrowheads.
+        """
         key, pts = self._pane_key_and_points(pane)
         if key == "plan":
             lines = self.line_layer
@@ -8767,10 +11032,36 @@ class ARSYSDock(QMainWindow):
             return []
         mode = self.display_mode
         out = []
-        if mode in ("points", "both") and pts is not None:
-            out.append(pts)
+        size_on = False
+        if mode in ("points", "both"):
+            size_lyr = self._size_layer_for_pane(pane)
+            if size_lyr is not None and size_lyr.featureCount() > 0:
+                out.append(size_lyr)
+                size_on = True
+            elif pts is not None:
+                out.append(pts)
         if mode in ("vectors", "both") and lines is not None:
-            out.append(lines)
+            if size_on:
+                out.insert(0, lines)
+            else:
+                out.append(lines)
+        return out
+
+
+    def _pane_layers(self, pane):
+        key, _pts = self._pane_key_and_points(pane)
+        out = list(self._pane_draw_layers(pane))
+        # Refits sit above points/vectors; never feed KDE.
+        ref = self._refit_layer_for_pane(pane)
+        if ref is not None and ref.featureCount() > 0:
+            out.insert(0, ref)
+        if self.density_on and key is not None:
+            rst, ctr = D.split_pair(self._density.get(key))
+            # QgsMapCanvas: first = topmost. Isolines above KDE raster fill.
+            if ctr is not None:
+                out.append(ctr)
+            if self.density_mode in ("heatmap", "both") and rst is not None:
+                out.append(rst)
         return out
 
     def build_paper_density(self, pane, world, plot_w, plot_h, label_size_pt=None):
@@ -8839,18 +11130,6 @@ class ARSYSDock(QMainWindow):
             D.style_contour_labels(ctr, on=True, size_pt=label_size_pt)
         return rst, ctr
 
-    def _pane_layers(self, pane):
-        key, _pts = self._pane_key_and_points(pane)
-        out = list(self._pane_draw_layers(pane))
-        if self.density_on and key is not None:
-            rst, ctr = D.split_pair(self._density.get(key))
-            # QgsMapCanvas: first = topmost. Isolines above KDE raster fill.
-            if ctr is not None:
-                out.append(ctr)
-            if self.density_mode in ("heatmap", "both") and rst is not None:
-                out.append(rst)
-        return out
-
     def _select_draw_mode(self, mode):
         self._user_picked_draw = True
         self.display_mode = mode
@@ -8869,15 +11148,12 @@ class ARSYSDock(QMainWindow):
 
     def _set_draw_mode(self, mode):
         self._select_draw_mode(mode)
+        self._touch_state()
         self._refresh_canvases()
-        view3d.refresh_open_views(
-            self.iface,
-            self.source,
-            self.group_field,
-            display_mode=self._draw_mode_for_3d(),
-            arrow_size=self.arrow_size,
-            **self._vector_draw_kwargs(),
-        )
+        # Drop ghost Point info / cross-hover when points are no longer drawn.
+        if not self._points_drawn() and getattr(self, "_hover_kind", None) == "point":
+            self._clear_cross_hover()
+        self._refresh_open_3d()
 
     def _draw_mode_for_3d(self):
         return "points" if self.display_mode == "none" else self.display_mode
@@ -8890,6 +11166,81 @@ class ARSYSDock(QMainWindow):
                 or L.VECTOR_LEN_CM_DEFAULT
             ),
         }
+
+    def _vector_size_lift_kwargs(self):
+        """Pass Size top-face lift into rebuild_vectors / section lines."""
+        on_top = self._vector_size_on_top()
+        return {
+            "size_fields": self._size_fields if on_top else None,
+            "size_on_top": on_top,
+        }
+
+    def _style_vector_lines(self):
+        """Restyle plan/section shafts; rim + contrast only on opaque Size top."""
+        if self.line_layer is None:
+            return
+        L.style_lines_by_group(
+            self.line_layer,
+            self.group_field,
+            width=self._line_width(),
+            head=self.arrow_size,
+            values=list(self._group_btns)
+            if getattr(self, "_group_btns", None)
+            else None,
+            cmap=self.colors,
+            on_opaque_box=self._vector_size_on_top(),
+        )
+        L.copy_renderer(self.line_layer, self.long_line_layer)
+        L.copy_renderer(self.line_layer, self.trans_line_layer)
+
+    def _rebuild_vector_layers(self, refresh=True):
+        """Rebuild plan + section vector shafts (honours opaque Size top face)."""
+        if self.source is None or self.line_layer is None:
+            return 0
+        vec_fixed = bool(getattr(self, "vector_fixed", False))
+        vec_cm = float(
+            getattr(self, "vector_len_cm", L.VECTOR_LEN_CM_DEFAULT)
+            or L.VECTOR_LEN_CM_DEFAULT
+        )
+        lift = self._vector_size_lift_kwargs()
+        nvec = L.rebuild_vectors(
+            self.source,
+            self.line_layer,
+            fixed=vec_fixed,
+            fixed_cm=vec_cm,
+            **lift,
+        )
+        z_s = self._z_stretch()
+        prof = self._profile_spec()
+        if getattr(self, "_profile_engaged", False) and prof is None:
+            L.clear_section(self.long_line_layer)
+            L.clear_section(self.trans_line_layer)
+        else:
+            L.rebuild_section_lines(
+                self.source,
+                self.long_line_layer,
+                "long",
+                z_stretch=z_s,
+                profile=prof,
+                fixed=vec_fixed,
+                fixed_cm=vec_cm,
+                **lift,
+            )
+            L.rebuild_section_lines(
+                self.source,
+                self.trans_line_layer,
+                "trans",
+                z_stretch=z_s,
+                profile=prof,
+                fixed=vec_fixed,
+                fixed_cm=vec_cm,
+                **lift,
+            )
+        self._style_vector_lines()
+        self._sync_draw_buttons()
+        if refresh:
+            self._refresh_canvases()
+        return nvec
 
     def _sync_draw_buttons(self):
         has = self.line_layer is not None and self.line_layer.featureCount() > 0
@@ -9023,5 +11374,7 @@ class ARSYSDock(QMainWindow):
                 group_field=self.group_field,
                 display_mode=self._draw_mode_for_3d(),
                 arrow_size=self.arrow_size,
+                refits=self._refit_payload_for_3d(),
                 **self._vector_draw_kwargs(),
+                **self._size_kwargs_for_3d(),
             )

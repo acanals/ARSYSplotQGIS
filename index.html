@@ -22,11 +22,16 @@
   h3 { font-size: 1.02rem; margin: 1.15rem 0 0.4rem; color: #2b2622; }
   p { margin: 0.45rem 0; }
   .lead { color: #444; margin-bottom: 0.75rem; }
+  /* Temporary: mark newly added help text for review; remove class when approved. */
+  .new-help, .new-help a, .new-help strong, .new-help code, .new-help em {
+    color: #c62828 !important;
+  }
   table.note {
     width: 100%;
     border-collapse: collapse;
     background-color: #faf7f2;
     margin: 0.65em 0;
+    border: none;
   }
   table.note td {
     color: #5a554e;
@@ -53,6 +58,7 @@
     margin-bottom: 0.35rem;
   }
   .example p { margin: 0.3rem 0; }
+  .example pre.sample { margin: 0.45rem 0 0.55rem; }
   ul, ol { margin: 0.35rem 0 0.75rem; padding-left: 1.25rem; }
   li { margin: 0.28rem 0; }
   code {
@@ -64,17 +70,67 @@
   }
   pre.sample {
     font-family: ui-monospace, "IBM Plex Mono", monospace;
-    font-size: 0.88em;
+    font-size: 0.82em;
+    line-height: 1.45;
     background: #f2ece3;
     border: 1px solid #e0d6c8;
     border-radius: 6px;
     padding: 0.55rem 0.75rem;
     margin: 0.55rem 0 0.9rem;
     white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    overflow-x: auto;
+    max-width: 100%;
+    box-sizing: border-box;
   }
-  table { border-collapse: collapse; width: 100%; margin: 0.55rem 0 0.9rem; font-size: 0.94em; }
-  th, td { border: 1px solid #d8d0c4; padding: 0.35rem 0.5rem; text-align: left; vertical-align: top; }
-  th { background: #f4f1ec; }
+  /* Data tables only — do not style callout notes as grids.
+     table-layout:fixed + wrap so long points/code (browser) match the modal. */
+  table.data {
+    border-collapse: collapse;
+    width: 100%;
+    max-width: 100%;
+    table-layout: fixed;
+    margin: 0.55rem 0 0.9rem;
+    font-size: 0.94em;
+  }
+  table.data th,
+  table.data td {
+    border: 1px solid #d8d0c4;
+    padding: 0.35rem 0.5rem;
+    text-align: left;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  table.data th { background: #f4f1ec; }
+  table.data td code {
+    display: inline;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  /* Refits: narrow id/name; leave room for points. */
+  table.data.refits th:first-child,
+  table.data.refits td:first-child { width: 3.25rem; }
+  table.data.refits th:nth-child(2),
+  table.data.refits td:nth-child(2) { width: 6.5rem; }
+  table.data.arche10 th:first-child,
+  table.data.arche10 td:first-child { width: 22%; }
+  table.data.arche10 th:nth-child(2),
+  table.data.arche10 td:nth-child(2) { width: 22%; color: #6b645c; }
+  table.data.arche10 th:nth-child(3),
+  table.data.arche10 td:nth-child(3) { width: 20%; }
+  table.data.arche10 th:nth-child(4),
+  table.data.arche10 td:nth-child(4) { width: 36%; }
+  table.data.samples { font-size: 0.82em; }
+  /* Kernel models: enough room for Epanechnikov / Triangular. */
+  table.data.kernels th:first-child,
+  table.data.kernels td:first-child { width: 7.5rem; white-space: nowrap; }
+  table.data.kernels th:nth-child(2),
+  table.data.kernels td:nth-child(2) { width: 42%; }
+  table.data.kernels th:nth-child(3),
+  table.data.kernels td:nth-child(3) { width: auto; }
   nav.toc {
     background: #faf7f2;
     border: 1px solid #e0d6c8;
@@ -90,7 +146,7 @@
     color: #6b645c;
     margin-bottom: 0.35rem;
   }
-  nav.toc ul { list-style: none; padding: 0; margin: 0; }
+  nav.toc ul { list-style: none; padding: 0; margin: 0; columns: 1; }
   nav.toc li { margin: 0.2rem 0; }
   nav.toc a { color: #245a8c; text-decoration: none; }
   nav.toc a:hover { text-decoration: underline; }
@@ -103,7 +159,7 @@
 <body>
 
 <h1 id="toc">How to use ARSYSplotQGIS</h1>
-<p class="lead">ARSYSplotQGIS is a <strong>viewer for coordinated excavation records</strong>: each row is a point in space (finds, samples, measurements) from a site. It also displays <strong>vectors</strong> (P2→P3) when those coordinates are available — in the spirit of a vector archaeology concerned with taphonomic and tafo-sedimentary questions. This guide shows how to load data, use the three views, filters, density and profiles, and export paper figures. Button and menu names match the English interface.</p>
+<p class="lead">ARSYSplotQGIS is a <strong>viewer for coordinated excavation records</strong>: each row is a point in space (finds, samples, measurements) from a site. It also displays <strong>vectors</strong> (P2→P3) when those coordinates are available — in the spirit of a vector archaeology concerned with taphonomic and tafo-sedimentary questions. This guide shows how to load data, use the three views, filters, density and profiles, and export paper figures.</p>
 
 <nav class="toc" aria-label="Contents">
   <div class="toc-title">Contents</div>
@@ -118,6 +174,8 @@
     <li><a href="#density">Density</a></li>
     <li><a href="#profile">Profile</a></li>
     <li><a href="#find">Find a record</a></li>
+    <li><a href="#refits">Refits</a></li>
+    <li ><a href="#view3d">3D view</a></li>
     <li><a href="#export">Saving a figure</a></li>
     <li><a href="#reset">Reset buttons</a></li>
     <li><a href="#limits">What it does not do</a></li>
@@ -126,21 +184,21 @@
 
 <h2 id="overview">What is this plugin?</h2>
 
-<p>ARSYSplotQGIS is first of all a <strong>point viewer</strong>. The points are the <strong>coordinated records of an excavation</strong> — each find or measurement with XYZ coordinates in the site reference system. In plan and in section you read where those records sit in space and how they stack in depth.</p>
-<p>When the table also stores the ends of a piece (P2 and P3), the plugin draws the corresponding <strong>vectors</strong>. That supports a <strong>vector archaeology</strong> approach: not only where objects are, but how they lie — useful for <strong>taphonomic</strong> and <strong>tafo-sedimentary</strong> reading of the assemblage (fabric, preferential orientations, slope, depositional context).</p>
-<p>Everything happens in a dedicated workspace inside QGIS, not on the main map canvas. Three linked views show the same dataset:</p>
-<ul>
+<p>ARSYSplotQGIS is primarily a point viewer. Its points are the coordinate records of an excavation — each find with XYZ coordinates in the site reference system. In plan and in section you read where those records sit in space and how they stack in depth.</p> <p>When the table also stores the ends of a piece (P2 and P3), the plugin draws the corresponding <strong>vectors</strong>. That supports a <strong>vector archaeology</strong> approach: not only where objects are, but how they lie — useful for <strong>taphonomic</strong> and <strong>tafo-sedimentary</strong> reading of the assemblage (fabric, preferential orientations, slope, depositional context).</p> 
+<p>The possibility of projecting <strong>refits</strong> in plan and section also opens the door to including critical information for assessing the incidence of bioturbation factors or material transfer between levels (due to various sedimentary causes). <strong>Refits</strong> are a clear commitment to providing archaeostratigraphy with markers that can indicate the dimension and behaviour of cultural palimpsests.</p>
+<p>Everything happens in a dedicated workspace inside QGIS, not on the main map canvas. Three linked views show the same dataset:  
+</p>
+<ul> 
   <li><strong>Plan</strong> — horizontal view from above: X left→right, Y bottom→top.</li>
-  <li><strong>Longitudinal</strong> — vertical projection along X: X horizontal, Z vertical.</li>
-  <li><strong>Transversal</strong> — vertical projection along Y: Y horizontal, Z vertical.</li>
+  <li><strong>Longitudinal</strong> — vertical projection along X: X horizontal, Z vertical.</li> 
+  <li><strong>Transversal</strong> — vertical projection along Y: Y horizontal, Z vertical.</li> 
 </ul>
 <p>You can colour and filter by attributes (material, level, and so on), show points, vectors or both, exaggerate depth with <strong>Stretch&nbsp;Z</strong>, explore kernel density, cut an A–B profile, find a record, open a Zoom window or a light 3D scatter, and export a paper figure at a true scale (for example 1∶50 with a 50&nbsp;cm scale bar).</p>
-
 <table class="note" cellspacing="0" cellpadding="0"><tr><td>The plugin opens in its <strong>own workspace window</strong>. Its drawings are not added to the QGIS map canvas or layer legend. When you choose <strong>Use selected layer</strong>, the plugin works with a private copy of the selected point layer; it does not modify the original project layer.</td></tr></table>
 
 <div class="example">
   <div class="example-title">Everyday tip</div>
-  <p>Load the sample with <strong>Load sample</strong>, set Draw to <strong>Both</strong>, and switch <strong>Cross-view</strong> on. Move the pointer over a point in Plan: the same record is marked in the two sections — and, where P2/P3 exist, you can also see its vector.</p>
+  <p>Load the sample with <strong>Load sample</strong>, set Draw to <strong>Points</strong>, and switch <strong>Cross-view</strong> on. Move the pointer over a point in Plan: the same record is marked in the two sections — and, where P2/P3 exist, you can also see its vector.</p>
 </div>
 <p class="to-toc"><a href="#toc">↑ Contents</a></p>
 
@@ -149,35 +207,63 @@
 <ul>
   <li>Click the ARSYSplotQGIS toolbar icon, or open <strong>Plugins → Vector → ARSYSplotQGIS</strong>.</li>
   <li>To open this guide from the plugin, click the <strong>?</strong> button beside Dark / Light, or use <strong>Help → Plugins → ARSYSplotQGIS</strong>. Both open the same help page.</li>
-  <li>For installation notes, project information and issue reporting, see the <a href="https://github.com/acanals/ARSYSplotQGIS">ARSYSplotQGIS README and issue tracker</a>.</li>
+  <li>For installation notes, project information and issue reporting, see the <a href="https://github.com/acanals/ARSYSplotQGIS" target="_blank">ARSYSplotQGIS README and issue tracker</a>.</li>
 </ul>
 <p class="to-toc"><a href="#toc">↑ Contents</a></p>
 
 <h2 id="screen">The screen</h2>
 
+<p >The plugin window is divided horizontally into a narrow <strong>left column</strong> (Load Data, Group and Options) and a <strong>right stage</strong>, arranged as a <strong>2×2 mosaic</strong> of equal-sized cells — three drawing panes and Resources.</p>
+
 <h3>Left column</h3>
 <ul>
-  <li><strong>Dark / Light</strong> — changes the appearance of the plugin workspace. It does not change the exported page, which always has a white background.</li>
-  <li><strong>?</strong> — opens this user guide.</li>
-  <li><strong>Load Data</strong> — brings data into the workspace. You can import a CSV or spreadsheet, load the bundled sample, or use the currently selected QGIS point layer.</li>
-  <li><strong>Group</strong> — selects the attribute used to colour the points. The coloured chips show the available values and let you show or hide each value. <strong>Load colours…</strong> and <strong>Clear</strong> manage an optional <code>.colors</code> file.</li>
-  <li><strong>Options</strong> — contains the <strong>General</strong>, <strong>Density</strong>, <strong>Find</strong> and <strong>Profile</strong> tabs. The footer contains <strong>Reset</strong> and <strong>To QGIS layer</strong>. The <strong>Open 3D view</strong> command is in General → View.</li>
+  <li ><strong>Header</strong> — displays the title <strong>ARSYSplotQGIS</strong>, followed by <strong>?</strong> (this guide) and the <strong>Dark</strong> switch (Dark / Light workspace interface). The Dark / Light setting does not affect the exported page, which always has a white background.</li>
+  <li ><strong>Status</strong> — two lines below the header. The first shows the current file or layer name (for example, <code>sample.csv</code>). The second shows the point and vector counts, for example, <code>1842 / 2501 points · 1840 vectors</code>: <strong>1842</strong> = points currently visible after applying Group chips and X/Y/Z filters; <strong>2501</strong> = total points loaded (unaffected by these filters); <strong>1840 vectors</strong> = number of currently visible rows with a drawable P2→P3 axis.</li>
+  <li><strong>Load Data</strong> — four <strong>icon</strong> buttons (tooltips, no text labels): import a CSV or spreadsheet; load the bundled sample dataset; load a QGIS point layer; or reload the <strong>last</strong> CSV/spreadsheet used with this plugin (disabled until a file has been imported or the sample loaded, and if that path still exists). For the layer option, the layer must be <strong>selected</strong> in the QGIS Layers panel (its legend entry must be active). If several point layers are available, the layer with the <strong>focus</strong> (the currently highlighted row) is loaded.</li>
+  <li ><strong>Group</strong> — <strong>Field</strong> selects the attribute used to colour the points. The <strong>None</strong> switch hides all values when On, while preserving the current chip selection, and restores them when Off. The coloured chips can still be used to toggle individual values. <strong>Load colours…</strong> and <strong>Clear</strong> manage an optional <code>.colors</code> file.</li>
+  <li ><strong>Options</strong> — tabs in the following order: <strong>General</strong>, <strong>Density</strong>, <strong>Find</strong>, <strong>Profile</strong>, <strong>Refits</strong>. Below the tabs, the Options footer contains <strong>Reset</strong> and <strong>To QGIS layer</strong>. <strong>Open 3D view</strong> is located in General → View, not in the footer.</li>
 </ul>
-<h3>Right side</h3>
-<ul>
-  <li>Three drawing panes — <strong>Plan</strong>, <strong>Long</strong> and <strong>Trans</strong>. Each pane has its own <strong>Zoom</strong>, <strong>Fit</strong> and <strong>Export</strong> controls.</li>
-  <li><strong>Resources</strong> — controls the X, Y and Z range filters, vertical exaggeration (<strong>Stretch&nbsp;Z</strong>), <strong>Measure</strong>, <strong>Cross-view</strong>, <strong>Orientation → Recalculate</strong> and live <strong>Coordinates</strong> under the pointer. It also displays the density colour scale when Density is active, or the profile export controls (CSV / To QGIS) when a profile is active.</li>
+<p>Display preferences (theme, Draw, Point/Vector/View options, Density parameters, Stretch&nbsp;Z, Cross-view, Group field and chips, XYZ filter spans, colours path, refits path and style, window size) are stored in QGIS settings (<code>QgsSettings</code>) and restored when you reopen the plugin. <strong>Last</strong> reloads the saved file with its import mapping and reapplies that session snapshot. Opening the plugin does <strong>not</strong> auto-load the data file — use Last (or Import / Sample / layer) when you want the points back. Profile picks, Measure and Find queries are not persisted.</p>
+
+<h3 >Right stage (2×2)</h3>
+<ul >
+  <li><strong>Top-left</strong> — <strong>Plan · X / Y</strong></li>
+  <li><strong>Top-right</strong> — <strong>Longitudinal · X / Z</strong></li>
+  <li><strong>Bottom-left</strong> — <strong>Transversal · Y / Z</strong></li>
+  <li><strong>Bottom-right</strong> — <strong>Resources</strong> (filters and tools; not a drawing pane)</li>
 </ul>
+<p >Each of the three drawing panes has a title bar containing, from left to right, the pane title and the <strong>Export</strong>, <strong>Fit</strong> and <strong>Zoom</strong> icon buttons. Plan may also display a short cue when a profile selection is active.</p>
+
+<h3 >Resources (bottom-right cell)</h3>
+<p >This cell contains the filters and tools used with the three drawings. For full details, see <a href="#resources">Resources</a>. The controls listed below are those displayed in the mosaic:</p>
+<ul >
+  <li><strong>Filter → X / Y / Z</strong> — dual range bars: only points whose P1 coordinates fall within all three intervals remain visible (for refits, if any vertex falls outside the ranges, the entire refit is hidden).</li>
+  <li><strong>Filter → Reset</strong> — restores the full available X, Y and Z ranges only (does not change Group chips, Draw, Point size, Density or Stretch&nbsp;Z).</li>
+  <li><strong>Stretch&nbsp;Z → On</strong> — exaggerates the vertical scale in Longitudinal and Transversal only; Plan remains at 1∶1.</li>
+  <li><strong>Stretch&nbsp;Z → Factor</strong> — sets how many times taller Z is displayed relative to X/Y (1 = true scale). Enabled only when On is active.</li>
+  <li><strong>Stretch&nbsp;Z → Reset</strong> — resets Factor to 1 (true vertical scale).</li>
+  <li><strong>Measure</strong> — click once to start, then select two points, A and B, on a drawing to display the distance in real metres. Click again or press Esc to stop.</li>
+  <li><strong>Cross-view → On</strong> — hovering over a record in one main pane marks the same record with a blue ring in the other two panes (not in Zoom windows).</li>
+  <li><strong>Orientation → Recalculate</strong> — recalculates <code>G_orientacio</code> / <code>G_pendent</code> from each row’s P2→P3 axis (using the full table in memory; the file on disk is not modified).</li>
+  <li><strong>Coordinates</strong> — displays the live X, Y and Z coordinates under the pointer within a plot frame (in real metres), or <code>--</code> when the pointer is outside the frame.</li>
+  <li><strong>Density scale → Invert</strong> — appears when Density is enabled; reverses the colour ramp of the density scale.</li>
+  <li class="new-help"><strong>Density scale → Start / End</strong> — when Options → Density → Colour is <strong>Custom</strong>, two colour buttons appear under the Resources density scale to set the ramp endpoints (updates the scale and the drawings).</li>
+  <li><strong>Profile export → Export CSV…</strong> — appears when a Profile is active; exports the profile table as a CSV file.</li>
+  <li><strong>Profile export → To QGIS layer</strong> — opens a menu to add the profile as a memory layer: LONG section, TRANS section, or both.</li>
+</ul>
+
 <h3>Moving around a drawing</h3>
 <ul>
-  <li>Use the mouse wheel to zoom in or out. Click and drag to pan across the drawing. Click <strong>Fit</strong> to recentre the view and fit the data frame in the pane.</li>
-  <li><strong>Zoom</strong> opens the selected pane in a larger floating window. Press <strong>Esc</strong> to close that window.</li>
-  <li>When <strong>Point info</strong> is enabled, move the pointer over a point and pause to display its attribute information.</li>
+  <li>Use the mouse wheel to zoom in or out. Click and drag to pan across the drawing. Click <strong>Fit</strong> to recenter the view and fit the data frame within the pane.</li>
+  <li><strong>Zoom</strong> opens the pane in a larger floating window. Press <strong>Esc</strong> or click <strong>Close</strong> to dismiss it.</li>
+  <li >The Zoom window toolbar provides <strong>Point size</strong> and <strong>Model</strong> (the same General settings, applied to all views), live <strong>Coordinates</strong>, <strong>Measure</strong> on the zoom canvas (<strong>Esc</strong> or a second click on Measure stops it), <strong>Fit</strong>, <strong>Export</strong> and <strong>Close</strong>. The bottom strip repeats the Group chips with the same <strong>None</strong> switch. When refits are loaded, it can also display a Refits chip row, with the same All / None controls for remountings.</li>
+  <li>When <strong>Point info</strong> is enabled (General → Point), move the pointer over a point and pause to display its attribute information over the stage.</li>
+  <li ><strong>Open 3D view</strong> (General → View) opens a separate window displaying the 3D scatter plot; it is not one of the four mosaic cells.</li>
 </ul>
 
 <div class="example">
   <div class="example-title">Quick start</div>
-  <p>1. Click <strong>Load sample</strong> to open the example dataset. 2. In Group, click one or more chips to show or hide categories. 3. Under Resources → Filter, narrow the Z range to display a depth interval. 4. If needed, open Options → Density or Options → Profile to explore those tools. 5. When the Plan view is ready, click its <strong>Export</strong> button and try a 1∶50 figure.</p>
+  <p >1. Click the middle <strong>Load Data</strong> icon (tooltip: <strong>Load sample</strong>) to load the example dataset. 2. In Group, click one or more chips to show or hide categories. 3. In the bottom-right <strong>Resources</strong> cell, open Filter and narrow the Z range to display a depth interval. 4. If needed, open Options → Density or Options → Profile. 5. When the Plan view is ready, click its <strong>Export</strong> icon and try exporting a figure at 1∶50.</p>
 </div>
 <p class="to-toc"><a href="#toc">↑ Contents</a></p>
 
@@ -185,35 +271,198 @@
 
 <p>There are three ways to load data into the plugin workspace:</p>
 <ul>
-  <li><strong>Import</strong> — choose the <strong>File type</strong> first (<strong>CSV</strong> or <strong>Spreadsheet</strong>), then click <strong>Choose file…</strong>. For an Excel or ODS file, select the required <strong>Sheet</strong>. Next, match the source columns to the plugin fields for P1, P2, P3 and Group.</li>
-  <li><strong>Load sample</strong> — loads the bundled <code>sample.csv</code> file, containing approximately 2&nbsp;500 points. Use it to become familiar with the workspace and its controls before importing your own data.</li>
-  <li><strong>Use selected layer</strong> — copies the currently selected QGIS point layer into the plugin's private workspace. The source layer remains in the QGIS project and is not edited.</li>
+  <li><strong>Import</strong> — first choose the <strong>File type</strong> (<strong>CSV</strong> or <strong>Spreadsheet</strong>), then click <strong>Choose file…</strong>. For an Excel or ODS file, select the required <strong>Sheet</strong>. Next, map the source columns to P1 / P2 / P3. After loading the data, the <strong>Group → Field</strong> filter defaults to <code>material</code>. If this field is missing or empty, a default value is assigned to all points or records.</li>
+  <li><strong>Load sample</strong> — loads the bundled <code>sample.csv</code> file, which contains approximately 2&nbsp;500 points. Use it to familiarise yourself with the workspace and its controls before importing your own data.</li>
+  <li><strong>Use selected layer</strong> — copies the currently selected QGIS point layer into the plugin's private workspace. The source layer remains in the QGIS project and is not modified.</li>
 </ul>
-<p>To send data from the plugin back to the QGIS project, use <strong>Options → To QGIS layer</strong> in the footer. This creates a QGIS <strong>memory point layer</strong> containing the complete loaded table and all its attributes. The plugin's group visibility and X/Y/Z filters are not applied: the output contains the full dataset, not just the points currently visible in the drawings. The new layer can be used with QGIS Processing or GRASS. Because it is a temporary memory layer, save it to a permanent format such as GeoPackage if you need to keep it after closing QGIS.</p>
+<p >CSV / text imports accept <code>.csv</code>, <code>.txt</code> and <code>.tsv</code> in UTF-8 or Latin-1; the delimiter (comma, semicolon, tab or pipe) is detected automatically. Spreadsheets (<code>.xlsx</code> / <code>.ods</code> / <code>.xls</code>) use the GDAL/OGR drivers shipped with QGIS.</p>
+<p ><strong>Use selected layer</strong> also carries the layer’s classification field, colours and point size into the workspace when those settings can be read from the source layer.</p>
+<p>To transfer data from the plugin back to the QGIS project, use <strong>Options → To QGIS layer</strong> in the footer. This creates a QGIS <strong>memory point layer</strong> containing the complete loaded table and all its attributes. The plugin's group visibility and X/Y/Z filters are not applied: the output contains the full dataset, not just the points currently visible in the drawings. The new layer can be used with QGIS Processing or GRASS. Since it is a temporary memory layer, save it in a permanent format such as GeoPackage if you want to keep it after closing QGIS.</p>
+
+<h3>Arche10 import rules (column recovery)</h3>
+<p>The field reference is <strong>Arche10</strong>, the single-user version of the <strong>ArcheSystem field data recording systems</strong>. Field and column names follow the naming conventions used in Arche10. In addition to mapping P1–P2–P3, the goal is to <strong>recover as many operative columns as possible</strong> without discarding the others.</p>
+<p>Full Arche10 header (database order):</p>
+<table class="data arche10" cellspacing="0" cellpadding="0">
+  <tr><th>Field</th><th>English equivalent</th><th>Type</th><th>Example</th></tr>
+  <tr><td><code>id</code></td><td>id</td><td>integer</td><td><code>10482</code></td></tr>
+  <tr><td><code>ID2</code></td><td>ID2</td><td>text</td><td><code>A-I3-017</code></td></tr>
+  <tr><td><code>data</code></td><td>date</td><td>text / date</td><td><code>2024-06-12 / 20261021</code></td></tr>
+  <tr><td><code>jaciment</code></td><td>site</td><td>text</td><td><code>Cueva de Santa Ana</code></td></tr>
+  <tr><td><code>sector</code></td><td>sector</td><td>text</td><td><code>North</code></td></tr>
+  <tr><td><code>nivell</code></td><td>level</td><td>text</td><td><code>1 / A / 1a</code></td></tr>
+  <tr><td><code>ue</code></td><td>eu</td><td>text</td><td><code>EU-214</code></td></tr>
+  <tr><td><code>quadre</code></td><td>square</td><td>text</td><td><code>I3</code></td></tr>
+  <tr><td><code>numero</code></td><td>number</td><td>integer</td><td><code>17</code></td></tr>
+  <tr><td><code>material</code></td><td>material</td><td>text</td><td><code>Limeston</code></td></tr>
+  <tr><td><code>categoria</code></td><td>category</td><td>text</td><td><code>Flake</code></td></tr>
+  <tr><td><code>taxo</code></td><td>taxon</td><td>text</td><td><code>-</code></td></tr>
+  <tr><td><code>cicle</code></td><td>cycle</td><td>text</td><td><code>C3</code></td></tr>
+  <tr><td><code>p1x</code></td><td>p1x</td><td>number (m)</td><td><code>2.822</code></td></tr>
+  <tr><td><code>p1y</code></td><td>p1y</td><td>number (m)</td><td><code>8.437</code></td></tr>
+  <tr><td><code>p1z</code></td><td>p1z</td><td>number (m)</td><td><code>-0.354</code></td></tr>
+  <tr><td><code>p2x</code></td><td>p2x</td><td>number (m)</td><td><code>2.818</code></td></tr>
+  <tr><td><code>p2y</code></td><td>p2y</td><td>number (m)</td><td><code>8.478</code></td></tr>
+  <tr><td><code>p2z</code></td><td>p2z</td><td>number (m)</td><td><code>-0.348</code></td></tr>
+  <tr><td><code>p3x</code></td><td>p3x</td><td>number (m)</td><td><code>2.826</code></td></tr>
+  <tr><td><code>p3y</code></td><td>p3y</td><td>number (m)</td><td><code>8.396</code></td></tr>
+  <tr><td><code>p3z</code></td><td>p3z</td><td>number (m)</td><td><code>-0.360</code></td></tr>
+  <tr><td><code>orientacio</code></td><td>orientation</td><td>text</td><td><code>NWSE</code></td></tr>
+  <tr><td><code>G_orientacio</code></td><td>orientation</td><td>number (°)</td><td><code>127.4</code></td></tr>
+  <tr><td><code>pendent</code></td><td>slope</td><td>text</td><td><code>Flat</code></td></tr>
+  <tr><td><code>G_pendent</code></td><td>slope</td><td>number (°)</td><td><code>1.2</code></td></tr>
+  <tr><td><code>llarg</code></td><td>length</td><td>millimetres</td><td><code>48</code></td></tr>
+  <tr><td><code>ample</code></td><td>width</td><td>millimetres</td><td><code>22</code></td></tr>
+  <tr><td><code>gruix</code></td><td>thickness</td><td>millimetres</td><td><code>8</code></td></tr>
+  <tr><td><code>observacions</code></td><td>observations</td><td>text</td><td><code>burnt edge</code></td></tr>
+  <tr><td><code>tipus</code></td><td>type</td><td>text</td><td><code>L</code></td></tr>
+  <tr><td><code>lliure1</code></td><td>free1</td><td>text</td><td><code>Personal note</code></td></tr>
+  <tr><td><code>lliure2</code></td><td>free2</td><td>text</td><td><code>Personal note</code></td></tr>
+  <tr><td><code>lliure3</code></td><td>free3</td><td>text</td><td><code>Personal note</code></td></tr>
+</table>
+<p><code>orientacio</code> / <code>pendent</code> are <strong>text</strong> fields (for example <code>NWSE</code>, <code>Flat</code>). <code>G_orientacio</code> / <code>G_pendent</code> are separate <strong>numeric</strong> columns:</p>
+<ul>
+  <li><code>G_orientacio</code> — azimuth in degrees, <strong>0–360°</strong>. <strong>0° = North</strong>, increasing <strong>clockwise</strong>.</li>
+  <li><code>G_pendent</code> — inclination in degrees, <strong>0–90°</strong> from the horizontal (0° = flat, 90° = vertical).</li>
+</ul>
+<p>The same definitions apply on import, in Drawing options (vector sense) and under <strong>Resources → Orientation → Recalculate</strong>.</p>
+<p><code>llarg</code> / <code>ample</code> / <code>gruix</code> (and English <code>length</code> / <code>width</code> / <code>thickness</code>) are <strong>always millimetres</strong> — never metres or centimetres. Coordinates <code>p1x</code>…<code>p3z</code> stay in metres.</p>
+<p>You may add <strong>as many optional columns as you need</strong> beyond this header. They are kept as extra attributes (Find / Point info). For automatic recognition and cleaner Group / colours / filters, it is <strong>recommended to use Arche10 field names</strong> for optional headers. Alternatively, you may use their <strong>English equivalents</strong> to facilitate compatibility with international naming conventions (for example, <code>quadre</code> / <code>square</code>). Arbitrary names still load, but they are not mapped to the Arche10 schema.</p>
+<h3>How the Import dialog works</h3>
+<p>When you choose <strong>Import</strong>, a mapping dialog opens. You pick the file (and sheet, if needed), then assign columns to the geometry roles <strong>P1 / P2 / P3</strong> and, optionally, to <strong>G_orientacio</strong> and <strong>G_pendent</strong>. The points below describe how those dropdowns are filled, how synonyms are recognised, and what happens to every other column after you click OK.</p>
+<p >The dialog also includes a <strong>Sample dataset</strong> button that loads the bundled <code>sample.csv</code> without choosing a file first.</p>
+
+<ol>
+  <li><strong>File header</strong> — the import dialog dropdowns (P1&nbsp;X, …) are populated from the <strong>original header names</strong> in the CSV or spreadsheet, regardless of the language used. The file on disk is not modified.</li>
+  <li><strong>English gloss in the label</strong> — when a name is recognised as an Arche10 field (or synonym), the dropdown displays <code>file_name (english)</code>, for example <code>jaciment (site)</code>, <code>nivell (level)</code>, <code>quadre (square)</code>. This is for identification only; the mapped value remains the original column name from the file.</li>
+  <li><strong>Synonyms</strong> — English (and other) equivalents of Arche10 fields are accepted: <code>site</code>→<code>jaciment</code>, <code>level</code>→<code>nivell</code>, <code>g_orientation</code>→<code>G_orientacio</code>, <code>length</code>→<code>llarg</code>, and so on.</li>
+  <li><strong>Explicit mapping in the dialog</strong> — assign <strong>P1 / P2 / P3</strong> (geometry) and, if needed, <strong>G_orientacio (orientation)</strong> and <strong>G_pendent (slope)</strong>. An arbitrary header (for example <code>Patufet</code>) is not guessed automatically: choose it in the dropdown for the matching role.</li>
+  <li><strong>After load</strong> — Group → Field selects <code>material</code> by default. If a value is blank (or the field is missing from the file), it is stored as <code>(empty)</code> and drawn using the default colour. You can switch Field to any other recovered attribute (<code>categoria</code>, <code>nivell</code>, …).</li>
+  <li><strong>Other operative columns</strong> — when loaded, columns recognised by synonym are stored under the <strong>canonical Arche10 name</strong> (<code>material</code>, <code>categoria</code>, <code>taxo</code>, <code>quadre</code>, …).</li>
+  <li><strong>Unknown columns</strong> — retained as extra attributes under their original file names (Find / Point info). <strong>Nothing is discarded.</strong></li>
+  <li><strong>Angles</strong> — <code>G_orientacio</code> (azimuth 0–360°, North = 0°, clockwise) and <code>G_pendent</code> (inclination 0–90° from horizontal) are the numeric fields; they are <strong>not</strong> the text fields <code>orientacio</code> / <code>pendent</code>. <strong>On import:</strong> finite values already in the file (or mapped in the dialog) are kept; empty cells are filled automatically if the row has a vector axis (P2→P3, or P1→P2 when P3 is missing), using the <strong>improved method</strong> (geometric axis P2→P3; if the vertical component is significant and points “up”, the sense is flipped so azimuth and inclination follow the downslope / tip direction). <strong>Resources → Orientation → Recalculate</strong> later <strong>overwrites</strong> both fields for every loaded row with a vector axis (full table in memory; file on disk unchanged).</li>
+</ol>
+<table class="note" cellspacing="0" cellpadding="0"><tr><td><strong>Summary:</strong> file header = source and dropdown text; Arche10 = internal operative model; synonyms = automatic; unusual names = manual mapping; nothing is lost.</td></tr></table>
 
 <h3>What every row needs</h3>
-<p>Each record needs spatial coordinates so the plugin can place it in the drawings. In the ArcheSystem model the drawn point is always <strong>P1</strong>; when vector data exist, the vector is <strong>P2→P3</strong>.</p>
+<p>Each record needs spatial coordinates so the plugin can place it in the drawings. In the ArcheSystem model, the drawn point is always <strong>P1</strong>; when vector data are available, the vector is <strong>P2→P3</strong>.</p>
+<p >For <strong>Size</strong> boxes and shaft placement the plugin reads that geometry as: <strong>P1</strong> = centre of the object’s <strong>base on the ground</strong> (the face it rests on); <strong>P2→P3</strong> = long axis of that base face (longest side on the ground). Import still normalises rows as below; this reading only steers how real-size boxes and vectors are built in the drawings.</p>
 <ul>
   <li><code>p1x</code> / <code>p1y</code> — horizontal coordinates in Plan (required for point-only imports).</li>
-  <li><code>p1z</code> — height or depth. For <strong>points only</strong> (no P2/P3 mapped), Z may be omitted: missing or empty values are stored as <strong>0</strong>. If you map vector columns (P2/P3), every used endpoint needs a full X/Y/Z, including P1&nbsp;Z.</li>
-  <li>Alternatively, map complete <strong>P2</strong> and <strong>P3</strong> X/Y/Z (P1 can then be derived as their midpoint).</li>
+  <li><code>p1z</code> — height or depth. For <strong>points only</strong> (with no P2/P3 mapped), Z may be omitted: missing or empty values are stored as <strong>0</strong>. If you map vector columns (P2/P3), every endpoint used must have a complete X/Y/Z coordinate, including P1&nbsp;Z.</li>
+  <li>Alternatively, map complete <strong>P2</strong> and <strong>P3</strong> X/Y/Z coordinates (P1 can then be derived as their midpoint).</li>
 </ul>
-<p><strong>P2</strong> and <strong>P3</strong> are optional as a set and define the vector. Import normalises each row as follows:</p>
+<p><strong>P2</strong> and <strong>P3</strong> are optional as a pair and define the vector. During import, each row is normalised as follows:</p>
 <ol>
-  <li><strong>P1 only</strong> — drawn as a point; no vector. X/Y required; missing Z → 0.</li>
-  <li><strong>P1 + P2, without P3</strong> — the file stores the vector as P1→P2. The plugin stores P1 at the midpoint and the vector as P2→P3 (X/Y/Z required on P1 and P2).</li>
-  <li><strong>P1 + P2 + P3</strong> — kept as supplied: point = P1, vector = P2→P3 (X/Y/Z on all three).</li>
+  <li><strong>P1 only</strong> — drawn as a point, with no vector. X/Y are required; missing Z → 0.</li>
+  <li><strong>P1 + P2, without P3</strong> — the file stores the vector as P1→P2. The plugin places P1 at the midpoint and stores the vector as P2→P3 (X/Y/Z are required for both P1 and P2).</li>
+  <li><strong>P1 + P2 + P3</strong> — kept as supplied: point = P1, vector = P2→P3 (X/Y/Z are required for all three).</li>
 </ol>
-<p>If P1 is missing but P2 and P3 are present, P1 is calculated as the midpoint of P2→P3. The same rules are used in ARSYSplot and ARSYSplotLite.</p>
-<p>When a row has a vector axis, the plugin also maintains <code>G_orientacio</code> (azimuth 0–360°, North = 0°, clockwise) and <code>G_pendent</code> (inclination 0–90° from horizontal). Finite values already in the file are kept on import; empty ones are filled with the <strong>improved method</strong> (see Drawing options). Use <strong>Resources → Orientation → Recalculate</strong> to overwrite them later.</p>
-<table class="note" cellspacing="0" cellpadding="0"><tr><td>Planar tables with only Easting/Northing (no elevation column) can be imported as P1 X/Y. All points then sit at Z&nbsp;=&nbsp;0 until you supply real heights.</td></tr></table>
-<p>Any additional columns in the CSV or spreadsheet are retained as record attributes. These fields can be used to colour the data with Group or to search for records with Find.</p>
+<p>If P1 is missing but P2 and P3 are present, P1 is calculated as the midpoint of P2→P3. The same rules apply in ARSYSplot and ARSYSplotLite.</p>
+<p>When a row has a vector axis, the plugin also maintains the numeric angle fields (not the text fields <code>orientacio</code> / <code>pendent</code>):</p>
+<ul>
+  <li><code>G_orientacio</code> — azimuth in degrees, <strong>0–360°</strong>. <strong>0° = North</strong>, increasing <strong>clockwise</strong>.</li>
+  <li><code>G_pendent</code> — inclination in degrees, <strong>0–90°</strong> from the horizontal (0° = flat, 90° = vertical).</li>
+</ul>
+<p><strong>On import:</strong> finite values already in the file are kept; empty cells are filled if the row has a vector (P2→P3, or P1→P2 when P3 is missing), using the <strong>improved method</strong>: geometric axis P2→P3; if the vertical component is significant and points “up”, the sense is flipped so azimuth and inclination follow the downslope / tip direction (same sense as the drawn arrows).</p>
+<p><strong>Resources → Orientation → Recalculate</strong> <strong>overwrites</strong> both fields for every loaded row that has a vector axis (full table in memory, not only the filtered view; CSV/spreadsheet on disk unchanged). Rows with no P2/P3 axis are skipped.</p>
+<div class="example">
+  <div class="example-title">Improved method (mathematical note)</div>
+  <p>Site coordinate system: <strong>X</strong> = east, <strong>Y</strong> = north, <strong>Z</strong> = up (metres). For a row with axis endpoints <strong>P2</strong>&nbsp;=&nbsp;(x₂,y₂,z₂) and <strong>P3</strong>&nbsp;=&nbsp;(x₃,y₃,z₃), the plugin forms the displacement and its length:</p>
+  <p style="text-align:center; font-family:Georgia, 'Times New Roman', serif; margin:0.4rem 0;">
+    Δ&nbsp;=&nbsp;(Δx,&nbsp;Δy,&nbsp;Δz)&nbsp;=&nbsp;P3&nbsp;−&nbsp;P2,&nbsp;&nbsp;
+    L&nbsp;=&nbsp;‖Δ‖&nbsp;=&nbsp;√(Δx²&nbsp;+&nbsp;Δy²&nbsp;+&nbsp;Δz²).
+  </p>
+  <p>If L is smaller than a numerical epsilon (degenerate segment), no angles are computed. Otherwise the plugin may apply an <strong>adaptive sense flip</strong> before angles and drawing. The undirected support of the piece (the segment joining P2 and P3) does not move; only the <strong>directed sense</strong> used for azimuth, arrow tip and related orientation may reverse. The same rule feeds the drawn arrows and <code>G_orientacio</code> / <code>G_pendent</code>:</p>
+  <p style="text-align:center; font-family:Georgia, 'Times New Roman', serif; margin:0.4rem 0;">
+    if&nbsp; |Δz|&nbsp;/&nbsp;L&nbsp;&gt;&nbsp;r&nbsp; and&nbsp; Δz&nbsp;&gt;&nbsp;0&nbsp; then&nbsp; Δ&nbsp;←&nbsp;−Δ
+  </p>
+  <p>Default threshold <strong>r&nbsp;=&nbsp;0.15</strong> (15&nbsp;% of length). Nearly horizontal pieces (|Δz|/L ≤ r) keep the recorded P2→P3 sense. When the shaft rises steeply enough that Δz is positive and |Δz|/L exceeds r, Δ is reversed so angles and the arrow follow the tip / downslope sense rather than an “up the slope” sense. After that optional reversal:</p>
+  <ul>
+    <li><strong>Azimuth</strong> (stored in <code>G_orientacio</code>):
+      <span style="font-family:Georgia, 'Times New Roman', serif;">θ&nbsp;=&nbsp;atan2(Δx,&nbsp;Δy)</span>
+      in degrees, wrapped to <strong>[0,&nbsp;360)</strong>. With this argument order, <strong>θ&nbsp;=&nbsp;0°</strong> is North and θ increases <strong>clockwise</strong> (East&nbsp;=&nbsp;90°). Azimuth is a horizontal bearing: the flip changes which way that bearing points, it does not make the azimuth itself “vertical”. For purely vertical segments (Δx&nbsp;=&nbsp;Δy&nbsp;=&nbsp;0), azimuth is undefined.</li>
+    <li><strong>Inclination</strong> (stored in <code>G_pendent</code>):
+      <span style="font-family:Georgia, 'Times New Roman', serif;">φ&nbsp;=&nbsp;|atan2(Δz,&nbsp;√(Δx²&nbsp;+&nbsp;Δy²))|</span>,
+      in degrees, then clamped to <strong>[0,&nbsp;90°]</strong> (0°&nbsp;=&nbsp;horizontal, 90°&nbsp;=&nbsp;vertical). Because φ uses an absolute value, reversing Δ does not change the inclination magnitude; the flip affects azimuth and arrow sense only.</li>
+  </ul>
+  <p>In short: the improved method chooses a stable directed sense for a fixed segment when the vertical component is significant and upward, then derives θ and φ from that sense. Reported angles may be rounded by length (defaults): L&nbsp;&lt;&nbsp;0.3&nbsp;m → nearest degree; L&nbsp;&lt;&nbsp;1&nbsp;m → two decimals; otherwise full floating precision. The same improved Δ drives arrow direction in Plan / sections / 3D and Size-box orientation when angles are derived from the vector.</p>
+</div>
 
 <div class="example">
   <div class="example-title">Try the sample</div>
-  <p>The plugin includes a bundled example file (<code>sample.csv</code>, about 2&nbsp;500 points). Click <strong>Load sample</strong> to open it and explore the workspace without using your own data: points, grouping, filters, density, and so on.</p>
-  <p>Every row has a P1 point. About 500 rows in archaeological level <code>nivell = 1</code> also have P2/P3, so you can try vectors: set General → Draw to <strong>Vectors</strong> or <strong>Both</strong>. To see only those rows, set Group → Field to <code>nivell</code> and leave chip <strong>1</strong> on.</p>
+  <p>The plugin includes a bundled example file (<code>sample.csv</code>, approximately 2&nbsp;500 points). Click <strong>Load sample</strong> to open it and explore the workspace without using your own data: points, grouping, filters, density, and so on.</p>
+  <p>Every row has a P1 point. Approximately 500 rows from archaeological level <code>nivell = 1</code> also have P2/P3, allowing you to try vectors: set General → Draw to <strong>Vectors</strong> or <strong>Both</strong>. To display only those rows, set Group → Field to <code>nivell</code> and leave chip <strong>1</strong> enabled.</p>
 </div>
+
+<h3>Examples of data file</h3>
+<p>Minimal CSV layouts you can import. Missing P1&nbsp;Z is stored as <strong>0</strong>.</p>
+<p><strong>1. Points only (P1, no Z) — original headers</strong></p>
+<table class="data samples" cellspacing="0" cellpadding="0">
+  <tr>
+    <th><code>p1x</code></th>
+    <th><code>p1y</code></th>
+    <th><code>material</code></th>
+    <th><code>categoria</code></th>
+    <th><code>nivell</code></th>
+    <th><code>quadre</code></th>
+  </tr>
+  <tr>
+    <td>2.822</td>
+    <td>8.437</td>
+    <td>sílex</td>
+    <td>esquirla</td>
+    <td>1</td>
+    <td>I3</td>
+  </tr>
+  <tr>
+    <td>4.864</td>
+    <td>7.211</td>
+    <td>os</td>
+    <td>fragment</td>
+    <td>1</td>
+    <td>H5</td>
+  </tr>
+</table>
+<p><strong>2. Vector (P1 + P2) with material and measures — corresponding headers</strong></p>
+<table class="data samples" cellspacing="0" cellpadding="0">
+  <tr>
+    <th><code>p1x</code></th>
+    <th><code>p1y</code></th>
+    <th><code>p1z</code></th>
+    <th><code>p2x</code></th>
+    <th><code>p2y</code></th>
+    <th><code>p2z</code></th>
+    <th><code>material</code></th>
+    <th><code>length</code></th>
+    <th><code>width</code></th>
+    <th><code>thickness</code></th>
+  </tr>
+  <tr>
+    <td>2.822</td>
+    <td>8.437</td>
+    <td>-0.354</td>
+    <td>2.818</td>
+    <td>8.478</td>
+    <td>-0.348</td>
+    <td>lithic</td>
+    <td>48</td>
+    <td>22</td>
+    <td>8</td>
+  </tr>
+  <tr>
+    <td>4.864</td>
+    <td>7.211</td>
+    <td>-0.424</td>
+    <td>4.850</td>
+    <td>7.157</td>
+    <td>-0.422</td>
+    <td>bone</td>
+    <td>114</td>
+    <td>71</td>
+    <td>26</td>
+  </tr>
+</table>
+<p>In table 2, <code>length</code> / <code>width</code> / <code>thickness</code> are millimetres (Arche10 <code>llarg</code> / <code>ample</code> / <code>gruix</code>).</p>
 <p class="to-toc"><a href="#toc">↑ Contents</a></p>
 
 <h2 id="group">Colour by group</h2>
@@ -221,10 +470,10 @@
 <ul>
   <li><strong>Field</strong> — selects the record attribute used to assign colours to the points. Depending on your dataset, this could be material, archaeological level, taxon or another categorical field.</li>
   <li>Coloured <strong>chips</strong> — each chip represents one value in the selected field. Click a chip to hide that category; click it again to show it. Records with no value are grouped under <code>(empty)</code>.</li>
-  <li><strong>All / None</strong> — <strong>All</strong> makes every category visible; <strong>None</strong> hides all categories. Use these controls to reset the category selection or start a new selection.</li>
+  <li ><strong>None</strong> — <strong>On</strong> hides every category (the previous chip selection is remembered); <strong>Off</strong> restores that selection, or shows every category if there was nothing to restore. Individual chips still toggle one category at a time.</li>
   <li><strong>Load colours…</strong> — loads an optional UTF-8 <code>.colors</code> file that assigns a colour and, optionally, a Point model shape to each field value. The same format is used in ARSYSplotLite and ARSYSplot. The bundled <code>data/sample.colors</code> shows the expected layout. Click <strong>Clear</strong> to remove it.</li>
 </ul>
-<p><strong><code>.colors</code> format</strong> (shared by all ARSYSplot editions): UTF-8 text. A line with only a field name starts a section. Under that section, each category is one line: <code>value;colour;shape</code> (shape may be omitted: <code>value;colour</code>). Colour is <code>#rrggbb</code>. The colours and shapes of a section apply <strong>only when that field is the active Group → Field</strong>. If you switch Group to another field, or a category value is not listed in the matching section, the plugin keeps its <strong>default</strong> colour and the current Point model shape.</p>
+<p><strong><code>.colors</code> format</strong>: UTF-8 text. A line with only a field name starts a section. Under that section, each category is one line: <code>value;colour;shape</code> (shape may be omitted: <code>value;colour</code>). Colour is <code>#rrggbb</code>. The colours and shapes of a section apply <strong>only when that field is the active Group → Field</strong>. If you switch Group to another field, or a category value is not listed in the matching section, the plugin keeps its <strong>default</strong> colour and the current Point model shape.</p>
 <p>Example file with two sections (<code>material</code> and <code>nivell</code>), each with two categories:</p>
 <pre class="sample">material
 lithic;#c9b896;cross
@@ -233,7 +482,7 @@ bone;#e8dcc8;circle
 nivell
 1;#b5651d;circle
 2;#5a6b7a;square</pre>
-<table>
+<table class="data" cellspacing="0" cellpadding="0">
   <tr><th>Section (Group field)</th><th>Value</th><th>Colour</th><th>Shape</th><th>Meaning</th></tr>
   <tr><td><code>material</code></td><td><code>lithic</code></td><td><code>#c9b896</code></td><td><code>cross</code></td><td>Lithic / stone finds</td></tr>
   <tr><td><code></code></td><td><code>bone</code></td><td><code>#e8dcc8</code></td><td><code>circle</code></td><td>Bone finds</td></tr>
@@ -249,11 +498,22 @@ nivell
 <p>The controls in General change how the loaded records are drawn and how the views are framed. They affect the plugin's display, not the source CSV, spreadsheet or QGIS project layer stored on disk.</p>
 <ul>
   <li><strong>Draw</strong> — chooses what is drawn in the views: <strong>Points</strong>, <strong>Vectors</strong>, <strong>Both</strong> or <strong>None</strong>. Choose None when you want to display density without the point and vector symbols. This is the first control in General. Opening the Density tab automatically selects None.</li>
-  <li><strong>Point</strong> — sets the point-symbol size in millimetres and the symbol shape through <strong>Point model</strong>. <strong>Point info</strong> enables attribute information on hover; <strong>Large info</strong> changes the size of that information display.</li>
-  <li><strong>Vector</strong> — arrowhead size (mm) and vector length. The geometric axis after import is still <strong>P2→P3</strong>, but the arrow <strong>sense</strong> follows the <strong>improved method</strong> (same as ARSYSplot): if the vertical component is significant and points “up”, the shaft is flipped so the tip follows the inclination / downslope sense. <strong>Fixed</strong> off (default): each arrow spans the real P2–P3 segment (possibly reversed). <strong>Fixed</strong> on: every arrow has the same Length (cm), centred on P1, along that directed sense — so you compare orientations, not object sizes.</li>
-  <li><strong>View</strong> — configures the drawing frame and reference grids. <strong>Adaptive frame</strong> adjusts the frame to the displayed data; <strong>Axis grid</strong> shows metric coordinates. <strong>Archaeological grid</strong> draws excavation-square labels (for example <code>R16</code>) from the <code>quadre</code> (square) field: it only works when the loaded data include valid <code>quadre</code> (square) values that match the metre coordinates; without that field (or with empty/invalid codes) the switch has no effect. <strong>Z step</strong> sets the vertical-axis interval on the sections, either automatically or at a fixed interval in centimetres or metres. <strong>Open 3D view</strong> launches the separate 3D scatter window.</li>
+  <li><strong>Point</strong> — sets the point-symbol size in millimetres and the symbol shape through <strong>Point model</strong>. <strong>Point info</strong> enables attribute information on hover. <strong>Large info</strong> expands excavation-point cards to the full attribute list; on a <strong>refit</strong> vertex it shows a remounting pill (name, element count <code>n</code>, and each vertex as <code>[x,y,z]</code>) instead of that node’s X/Y/Z. <strong>Size</strong> draws each object as a real-size <strong>box</strong> from <code>llarg</code> / <code>ample</code> / <code>gruix</code> in millimetres. When <code>G_orientacio</code> / <code>G_pendent</code> are present (or a geometric vector so they can be derived), the box is oriented in 3D and projected onto Plan / sections; otherwise it stays axis-aligned (Plan: length × width; sections: length or width × thickness, with Stretch&nbsp;Z on thickness). The switch is enabled only when those dimension fields are present (English synonyms and the sample’s <code>long</code> / <code>large</code> / <code>depth</code> are recognised).</li>
+  <li><strong>Vector</strong> — arrowhead size (mm) and vector length. The geometric axis after import is still <strong>P2→P3</strong>, but the arrow <strong>sense</strong> follows the same <strong>improved method</strong> used for <code>G_orientacio</code> / <code>G_pendent</code> and for <strong>Resources → Orientation → Recalculate</strong>: if the vertical component is significant and points “up”, the shaft is flipped so the tip follows the downslope / tip direction (same as ARSYSplot). Those numeric fields are azimuth <strong>0–360°</strong> (North = 0°, clockwise) and inclination <strong>0–90°</strong> from horizontal — not the text fields <code>orientacio</code> / <code>pendent</code>. <strong>Fixed</strong> off (default): each arrow spans the real P2–P3 segment (possibly reversed). <strong>Fixed</strong> on: every arrow has the same Length (cm), centred on P1, along that directed sense — so you compare orientations, not object sizes.</li>
+  <li><strong>View</strong> — configures the drawing frame and reference grids. <strong>Adaptive frame</strong> adjusts the frame to the displayed data. <strong>Axis grid</strong> shows metric coordinates. <strong>Archaeological grid</strong> draws excavation-square labels (for example <code>R16</code>) from the <code>quadre</code> (square) field: it only works when the loaded data include valid <code>quadre</code> (square) values that match the metre coordinates; without that field (or with empty/invalid codes) the switch has no effect. <strong>Z step</strong> sets the vertical-axis interval on the sections, either automatically or at a fixed interval in centimetres or metres. <strong>Open 3D view</strong> launches the separate 3D scatter window.</li>
   <li><strong>Redraw</strong> — exits the active Density or Profile display and redraws the loaded point data. Simply opening the General tab does not deactivate Density or Profile; use <strong>Redraw</strong> when you want to return to the standard point/vector views.</li>
 </ul>
+<p >Beside <strong>Point model</strong>, the <strong>DPI</strong> selector only changes how many screen pixels one point-size millimetre uses (<strong>Auto</strong> = 96). Lower values draw smaller points on screen; exported figures keep the real millimetre size. Point size ranges from 0 to 10&nbsp;mm (default 2.20&nbsp;mm).</p>
+<p ><strong>Size</strong> boxes replace the point symbols only when Draw is <strong>Points</strong> or <strong>Both</strong>. The box dimensions are real-world metres from the millimetre fields and are independent of the Point size slider. Size always starts <strong>Off</strong> after loading data or clicking Options → Reset. Next to Size, <strong>Transparent</strong> (Off by default; enabled only while Size is On) draws the boxes with a semi-transparent fill so overlaps stay readable; with Transparent Off the fills are opaque. PNG/SVG export follows the same Transparent setting whenever Size is On. Size boxes appear in Plan, Longitudinal, Transversal and Zoom (and follow Stretch&nbsp;Z and an active Profile).</p>
+<p ><strong>When Size is On</strong>, the open <strong>3D</strong> window draws the same real-size boxes (P1 base, oriented or axis-aligned) instead of point dots whenever its Draw mode is Points or Both. Transparent and opaque vector placement (base vs upper face, contrast + fine rim) follow the dock. The 3D toolbar <strong>Size</strong> slider remains a screen radius in <strong>pixels</strong> for markers and shaft thickness — it does not scale the real-size boxes.</p>
+<p >Excavation geometry for Size and vectors: <strong>P1</strong> is the centre of the object’s <strong>base resting on the ground</strong> (the face in contact with the ground). <strong>P2→P3</strong> defines the long axis of that base face (its longest side resting on the ground). The Size box uses <code>llarg</code> × <code>ample</code> to define the base footprint, centred on P1, while <code>gruix</code> extends upwards from the base into the object (rather than being distributed ± half around P1). When the angles or orientation vector are missing, the footprint remains axis-aligned at P1, with <code>gruix</code> extending upwards in the same way.</p>
+<p >Drawn <strong>points</strong> remain at P1, on the base. When Draw is set to Points or Both, Size replaces the point glyph with the volume box without changing P1's position.</p>
+<p ><strong>Vectors</strong> follow the actual P2→P3 segment, or use a Fixed length centred on P1 and following the same orientation. Their position depends on the Size and Transparent settings:</p>
+<ul >
+  <li><strong>Size Off, or Size On with Transparent On</strong> — the shaft lies along the <strong>base axis</strong>, in the plain group colour, without an outline.</li>
+  <li><strong>Size On with Transparent Off</strong> — the shaft moves to the <strong>upper face</strong> of the box, is rendered above the fill, uses a slightly contrasting colour, and has a very fine near-black outline to remain visible against the opaque box.</li>
+</ul>
+<p >PNG/SVG exports preserve the same positioning and styling as displayed on screen.</p>
 
 <div class="example">
   <div class="example-title">When to leave Adaptive off</div>
@@ -263,8 +523,14 @@ nivell
 
 <h2 id="resources">Resources (filters, Measure, Orientation)</h2>
 
+<p >Resources is the <strong>bottom-right</strong> mosaic cell. Controls below are listed in the order they appear: permanent tools first, then blocks that appear only with Density or Profile.</p>
+
 <h3>Filter</h3>
-<p>The Filter section contains three range controls, one each for X, Y and Z. Each control has two limits, so you can define the minimum and maximum coordinate to keep. Only points falling within all three selected ranges remain visible. Click <strong>Reset</strong> in the Filter section to restore the full available X, Y and Z ranges. This reset affects the coordinate filters only: it does not change Point size, Draw mode, Group visibility, Density settings or Stretch&nbsp;Z.</p>
+<p>The Filter section contains three range controls, one each for X, Y and Z. Each control has two limits, so you can define the minimum and maximum coordinate to keep. Only points falling within all three selected ranges remain visible. Loaded <strong>refits</strong> use the same prism: if <strong>any</strong> vertex of a refit falls outside the selected X/Y/Z window, the <strong>entire</strong> refit is hidden (no clipped fragments). Click <strong>Reset</strong> in the Filter section to restore the full available refits. This reset affects the coordinate filters only: it does not change Point size, Draw mode, Group visibility, Density settings or Stretch&nbsp;Z.</p>
+<ul >
+  <li><strong>X / Y / Z bars</strong> — drag either end of a bar (or edit the numeric limits) to set the kept interval in metres for that axis. All three filters apply together (logical AND).</li>
+  <li><strong>Reset</strong> — button under the three bars. Puts every axis back to the full extent of the loaded data. It does <strong>not</strong> reset Group chips, Draw mode, symbol sizes, Density, Profile or Stretch&nbsp;Z.</li>
+</ul>
 <h3>Stretch&nbsp;Z</h3>
 <p><strong>Stretch&nbsp;Z is off by default.</strong> When enabled, it applies vertical exaggeration to the <strong>Longitudinal</strong> and <strong>Transversal</strong> sections only. The Plan view is not stretched and remains in its normal horizontal coordinate scale.</p>
 <ul>
@@ -274,20 +540,68 @@ nivell
   <li>On exported section figures, the scale bar refers to the <strong>horizontal axis</strong> and its true map distance. It does not represent the exaggerated vertical dimension.</li>
   <li><strong>Reset</strong> returns the factor to 1, removing vertical exaggeration.</li>
 </ul>
+<ul >
+  <li><strong>On</strong> — enables vertical exaggeration on Longitudinal and Transversal (and their Zoom / section exports). Plan is unchanged. Factor is editable only while On is active.</li>
+  <li><strong>Factor</strong> — numeric spinner (typically 1–50). <strong>1</strong> = true scale; <strong>2</strong> = Z drawn twice as tall as the horizontal axis, and so on. Both section panes share the same Factor.</li>
+  <li><strong>Reset</strong> — sets Factor to <strong>1</strong> (true vertical scale). It does not turn the On switch off by itself when you only want to clear exaggeration to 1∶1.</li>
+</ul>
 <div class="example">
   <div class="example-title">When to use Stretch&nbsp;Z</div>
   <p>A layer only 15&nbsp;cm thick may look almost flat when shown along a long trench. Applying Stretch&nbsp;Z ×5 makes its vertical thickness easier to inspect, while the horizontal X or Y distances and their coordinate labels remain in real metres.</p>
 </div>
 <h3>Measure</h3>
 <p>Click <strong>Measure</strong>, then pick <strong>A</strong> and <strong>B</strong> on Plan, Longitudinal or Transversal. The distance is reported in <strong>real metres</strong> (Stretch&nbsp;Z does not change the value). You can switch view at any time — that starts a new pair on the new pane. Press <strong>Esc</strong> or click <strong>Measure</strong> again to stop. Middle-drag still pans while Measure is active.</p>
+<ul >
+  <li><strong>Measure</strong> — checkable button. <strong>First click</strong> arms measuring (the button stays checked and may blink). <strong>Next two clicks</strong> on a drawing set points A then B; the overlay shows the segment and the length in real metres. <strong>Click Measure again</strong> or press <strong>Esc</strong> to cancel and clear the pair. Changing pane while armed starts a new pair on that pane. Middle-drag still pans.</li>
+</ul>
 <h3>Orientation</h3>
-<p><strong>Recalculate</strong> overwrites <code>G_orientacio</code> and <code>G_pendent</code> for every row that has a vector axis, using the improved P2→P3 method (same adaptive flip as the drawn arrows). Rows without an axis are skipped. Group and X/Y/Z filters do not limit which rows are updated — the full loaded table is considered.</p>
+<p>Resources → <strong>Orientation → Recalculate</strong> rewrites the numeric angle fields from the geometry of each piece.</p>
+<ul>
+  <li><code>G_orientacio</code> — azimuth in degrees, <strong>0–360°</strong>. <strong>0° = North</strong>, increasing <strong>clockwise</strong>.</li>
+  <li><code>G_pendent</code> — inclination in degrees, <strong>0–90°</strong> from the horizontal (0° = flat, 90° = vertical).</li>
+</ul>
+<p>These are <strong>not</strong> the text fields <code>orientacio</code> / <code>pendent</code>. Recalculate only updates <code>G_orientacio</code> and <code>G_pendent</code>.</p>
+<p><strong>On import:</strong> finite values already in the file are kept; empty cells are filled automatically if the row has a vector (P2→P3, or P1→P2 when P3 is missing), using the <strong>improved method</strong>: geometric axis P2→P3; if the vertical component is significant and points “up”, the sense is flipped so azimuth and inclination follow the downslope / tip direction (same sense as the drawn arrows).</p>
+<p><strong>When you click Recalculate</strong>, those automatic/file values are <strong>overwritten</strong> for every loaded row that has a vector axis, with the same improved method. Rows with no P2/P3 axis are skipped.</p>
+<ul>
+  <li>The update applies to the <strong>full table in memory</strong>, not only the points visible under Group or X/Y/Z filters.</li>
+  <li>It does <strong>not</strong> modify your CSV or spreadsheet on disk — only the plugin layer (and Point info after the update).</li>
+  <li>A short message reports how many rows were recalculated and how many were skipped.</li>
+</ul>
+<ul >
+  <li><strong>Recalculate</strong> — the only button in the Orientation group. Runs the improved P2→P3 angle method on every loaded row that has a vector axis and writes the results into <code>G_orientacio</code> / <code>G_pendent</code>. Use it when file angles are missing, outdated, or you want them to match the drawn arrows exactly.</li>
+</ul>
+<table class="note" cellspacing="0" cellpadding="0"><tr><td>Use Recalculate when file angles are missing, outdated, or you want them to match exactly the arrow sense shown in Plan / sections / 3D.</td></tr></table>
 <h3>Cross-view</h3>
 <p><strong>Cross-view is off by default.</strong> When switched <strong>On</strong>, moving the pointer over a record in any of the three main panes marks the corresponding record in the other two panes. The link is based on the same real XYZ record, so you can identify its position across the three projections. Cross-view does not control or update the separate Zoom windows.</p>
+<p >The linked record is marked with a <strong>blue ring</strong> in the other panes.</p>
+<ul >
+  <li><strong>On</strong> — the only control in Cross-view. Off (default): no cross highlighting. On: the record under the pointer in Plan, Longitudinal or Transversal is marked with a blue ring in the other two main panes. Does not affect Zoom windows, the 3D view or density rasters.</li>
+</ul>
 <h3>Coordinates</h3>
 <p>The <strong>Coordinates</strong> group shows the pointer position in real metres as three values in X Y Z order (for example <code>23.67  --  -378.47</code>), while the mouse is over the <strong>plot frame</strong> of Plan, Longitudinal, Transversal or a Zoom window. Outside that frame the values show --. Stretch&nbsp;Z is removed from Z so the values match Measure and the data. Zoom windows use the same three-value line with a <code>Coordinates:</code> prefix in the top-right part of the window.</p>
+<ul >
+  <li><strong>Coordinates readout</strong> — not a button: a live label <code>X&nbsp;&nbsp;Y&nbsp;&nbsp;Z</code> (or <code>--</code> placeholders). It updates as you move over a plot frame so you can read map metres without Measure. A missing axis in that view is shown as <code>--</code>.</li>
+</ul>
 <h3>Density scale</h3>
 <p>When Density is displayed, the Resources area includes its colour scale and the <strong>Invert</strong> control. When a Profile is active, it instead provides <strong>Profile export</strong> options: CSV export and <strong>To QGIS</strong> for the LONG and/or TRANS section views.</p>
+<ul >
+  <li><strong>Colour scale</strong> — strip that maps density values to the current Density colour scheme (same ramp as on the drawings).</li>
+  <li><strong>Invert</strong> — switch beside the scale. <strong>On</strong> reverses the ramp end-to-end (low/high colours swap); <strong>Off</strong> restores the normal direction. It only appears while Density is displayed.</li>
+  <li class="new-help"><strong>Start / End</strong> — shown under the scale only when Options → Density → Colour is <strong>Custom</strong>. Pick the low and high colours of the ramp; the strip and the heatmap/bands update immediately. With <strong>Cloud</strong> the ramp is continuous; with <strong>Bands</strong> the same endpoints are sampled into the current number of Levels.</li>
+</ul>
+<h3 >Profile export</h3>
+<p >This group appears in Resources only while a Profile is active (Options → Profile with a valid A–B slice). It does not replace Filter or the other permanent tools.</p>
+<ul >
+  <li><strong>Export CSV…</strong> — saves the current profile records (points that pass Group and X/Y/Z filters and fall in the A–B prism) as a CSV file, including profile coordinates useful for further work outside QGIS.</li>
+  <li><strong>To QGIS layer</strong> — opens a short menu instead of exporting a file:
+    <ul>
+      <li><strong>LONG section (plan axis × Z)</strong> — adds a memory layer of the longitudinal profile section.</li>
+      <li><strong>TRANS section (other plan axis × Z)</strong> — adds a memory layer of the transversal profile section.</li>
+      <li><strong>LONG + TRANS</strong> — adds both section layers to the QGIS project.</li>
+    </ul>
+    These layers are temporary memory layers (save them if you need them after closing QGIS). They are separate from Options → <strong>To QGIS layer</strong>, which publishes the full excavation point table.</li>
+</ul>
 <p class="to-toc"><a href="#toc">↑ Contents</a></p>
 
 <h2 id="density">Density</h2>
@@ -296,15 +610,16 @@ nivell
 <ul>
   <li><strong>Show</strong> — choose whether to display the coloured <strong>Heatmap</strong>, the density <strong>Isolines</strong>, or <strong>Both</strong> together.</li>
   <li><strong>Fill</strong> — selects how the heatmap surface is rendered. <strong>Bands</strong> displays discrete colour classes; <strong>Cloud</strong> displays a smoother, continuous-looking surface. Both styles use the same underlying KDE calculation.</li>
-  <li><strong>Colour</strong> — selects the colour palette, for example Archeo or Viridis. Use <strong>Invert</strong> in Resources to reverse the direction of the selected palette.</li>
+  <li><strong>Colour</strong> — selects the colour palette, for example <span class="new-help">ARSYS</span> or Viridis. Use <strong>Invert</strong> in Resources to reverse the direction of the selected palette. <span class="new-help"><strong>Custom</strong> adds Start/End colour buttons under the Resources density scale so you build a two-colour ramp (gradient for Cloud, stepped classes for Bands).</span></li>
   <li><strong>Min / Max + Auto</strong> — defines the value range mapped to the colour scale. <strong>Auto</strong> proposes an automatic stretch, using approximately a 2% cut based on positive Plan cells and the peak value. Values below Min are not painted.</li>
   <li><strong>Radius + Auto</strong> — sets the search radius around each point, controlling the distance over which that point contributes to the density surface. <strong>Auto</strong> proposes a radius and also suggests a suitable Cell size.</li>
   <li><strong>Cell</strong> — sets the raster cell size, and therefore the spatial resolution of the density surface. Smaller cells produce a finer, more detailed raster but require more processing and memory.</li>
   <li><strong>Kernel</strong> — weighting function inside the Radius (same options as QGIS Heatmap). Radius mainly sets the spatial scale; the kernel sets how strongly a point still counts as you move away from it. Changing the kernel recalculates Min/Max.</li>
   <li><strong>Isolines / Labels / Opacity</strong> — controls the number of density contour lines, whether their values are labelled, and the opacity of the filled heatmap.</li>
+  <li ><strong>Line width</strong> — stroke width of the isolines in millimetres (0 to 1&nbsp;mm; default 0.15&nbsp;mm). The same width is used on the exported figure.</li>
 </ul>
 <p>Kernel models available in the plugin (QGIS Heatmap):</p>
-<table>
+<table class="data kernels" cellspacing="0" cellpadding="0">
   <tr><th>Kernel</th><th>How weight falls with distance</th><th>Typical look</th></tr>
   <tr><td><strong>Quartic</strong></td><td>Smooth bell that reaches zero at the Radius edge (biweight).</td><td>Good general starting choice; balanced peaks and smooth flanks.</td></tr>
   <tr><td><strong>Epanechnikov</strong></td><td>Parabolic curve that also reaches zero at the edge.</td><td>Slightly flatter top than Quartic; common theoretical default in KDE.</td></tr>
@@ -332,9 +647,10 @@ nivell
     <ul>
       <li><strong>Export CSV…</strong> — exports the site records included in the current profile. The CSV contains the original attributes together with X/Y/Z coordinates, distance along A→B and perpendicular offset from the profile line. The default filename is <code>original_SelectedProfile_YYYYMMDD.csv</code>.</li>
       <li><strong>To QGIS…</strong> — creates one temporary <em>point</em> memory layer for each selected section (LONG and/or TRANS), using the point positions represented in that section view. It does <strong>not</strong> export the Plan XY geometry or P2→P3 vectors. Save the resulting layer or layers to GeoPackage if you need to retain them after closing QGIS.</li>
+      <li >The <strong>To QGIS…</strong> menu offers three choices: <strong>LONG section</strong>, <strong>TRANS section</strong>, or <strong>LONG + TRANS</strong>.</li>
     </ul>
   </li>
-  <li>Profile and <strong>Density</strong> are mutually exclusive display modes: activating one hides the other. Use <strong>General → Redraw</strong> to suspend both and return to the loaded point data. The profile definition — endpoints <strong>A</strong> and <strong>B</strong>, and the <strong>Wide</strong> value — is retained when you open Density or use Redraw. Returning to Profile therefore restores the same slice. Use <strong>New Profile</strong> when you want to discard that definition and start again.</li>
+  <li>Profile and <strong>Density</strong> are mutually exclusive display modes: activating one hides the other. Opening <strong>Refits</strong> parks both: Density is turned off (points return) and Profile is suspended. Use <strong>General → Redraw</strong> to suspend both and return to the loaded point data. The profile definition — endpoints <strong>A</strong> and <strong>B</strong>, and the <strong>Wide</strong> value — is retained when you open Density, Refits or use Redraw. Returning to Profile therefore restores the same slice. Use <strong>New Profile</strong> when you want to discard that definition and start again.</li>
 </ul>
 <p class="to-toc"><a href="#toc">↑ Contents</a></p>
 
@@ -344,10 +660,90 @@ nivell
 <ul>
   <li>Matching records appear in a results table, with the attribute field names shown as column headers. Click a row to select that record, or press <strong>Enter</strong> to select the first result.</li>
   <li>You can also click a plotted point in Plan, Longitudinal, Transversal or a Zoom window: the plugin opens Find, shows that record’s attribute fiche and highlights it with a green ring. (Measure and Profile pick take priority while they are active.)</li>
-  <li>The selected record is highlighted with a green ring in all three main views. The detail area below the results table displays the values of all its attribute fields.</li>
+  <li>The selected record is highlighted with a green ring in all three main views. The detail area below the results table displays the values of all its attribute fields. The ring clears with <strong>Clear selection</strong>, with <strong>General → Redraw</strong>, or automatically after about 15 seconds without a new selection.</li>
   <li>If the selected record is currently hidden by a Group selection or an X/Y/Z range filter, the plugin can adjust the relevant visibility or range settings so that the record becomes visible in the drawings.</li>
 </ul>
 <p class="to-toc"><a href="#toc">↑ Contents</a></p>
+
+<h2 id="refits">Refits</h2>
+
+<p>Options → <strong>Refits</strong> loads refit chains from a <code>*.refits</code> file. Load the excavation points first so the plugin can determine the site grid, then click <strong>Load…</strong>.</p>
+<h3>Alignment with the point cloud (CRS / site grid)</h3>
+<p>Vertices in the <code>.refits</code> file must use the <strong>same site metric grid</strong> as the loaded points (the same X/Y metres) — not geographic longitude/latitude, and not another site CRS.</p>
+<p>On load, the plugin compares the XY extent of the remountings with that of the point cloud (with a tolerance margin). If <strong>no</strong> vertex falls inside that box, the file is treated as <strong>incoherent</strong>:</p>
+<ul>
+  <li>a <strong>warning</strong> is shown</li>
+  <li><strong>nothing is loaded</strong> into memory (a previously valid refit set is not replaced)</li>
+  <li>correct the <code>.refits</code> coordinates, or load points from the same system, before trying again</li>
+</ul>
+<table class="note" cellspacing="0" cellpadding="0"><tr><td>This check is only XY alignment on the site grid; it does not perform any automatic CRS transformation.</td></tr></table>
+<p>File format (UTF-8, pipe-separated, with a required header):</p>
+<br>
+<table class="data refits" cellspacing="0" cellpadding="0">
+  <tr><th><code>id</code></th><th><code>name</code></th><th><code>points</code></th></tr>
+  <tr><td>1</td><td>Refit1</td><td><code>2.822,8.437,-0.354;2.850,8.410,-0.360;2.900,8.390,-0.355</code></td></tr>
+  <tr><td>2</td><td>Refit2</td><td><code>4.864,7.211,-0.424;4.900,7.180,-0.430</code></td></tr>
+</table>
+<br>
+<ul>
+  <li><code>id</code> — unique integer ≥&nbsp;1.</li>
+  <li><code>name</code> — label displayed on the chips.</li>
+  <li><code>points</code> — ordered vertices in <code>x,y,z</code> format (metres, <code>.</code> as the decimal separator), separated by <code>;</code>. Each chain must contain at least two vertices. Separate directed branches with <code>/</code> (star-shaped spokes or a nodal Y); each branch is drawn as an independent polyline so Direction can mark every tip.</li>
+</ul>
+<br>
+<p>Refits are displayed in Plan, Longitudinal and Transversal views, and in the <strong>3D</strong> window when it is open. They also respect the Resources <strong>X / Y / Z</strong> filter: if any node of a remounting lies outside the active ranges, the whole remounting disappears from those views (and from 3D). When a Profile is active, only chains intersecting the A–B prism are displayed in the section views. Use the coloured chips (or All / None) to show or hide individual refits. The <strong>On</strong> switch projects all loaded remountings on those views; <strong>Off</strong> hides them without unloading the file.</p>
+
+<p><strong>Line</strong> selects the stroke style (Line, Dots, Dash, Dash-dot) and width in mm. <strong>Direction</strong> adds a filled arrowhead in the refit colour at the end of every branch (element markers are never removed); <strong>Arrow</strong> sets its size in mm (freely adjustable). <strong>Nodes</strong> selects the marker used for each element in the file (the same shapes as Point → Model, or <strong>None</strong>); <strong>Dim</strong> sets the marker size.</p>
+<p >Setting <strong>Arrow</strong> to <strong>0</strong> hides the Direction arrowheads even when Direction is On (node markers stay).</p>
+<br>
+<table class="note" cellspacing="0" cellpadding="0"><tr><td>Refit vertices are <strong>not</strong> included in Density (KDE). The density surface always uses the filtered excavation points only.</td></tr></table>
+<br>
+<p>Bundled example: <code>data/sample.refits</code>. Most remountings are ordinary <strong>two-element</strong> pairs (first and last fragment). The exceptions are <strong>RefitStar</strong> (centre + five tips) and <strong>RefitNodal</strong> (nodal Y: a 5-element chain with a 3-element branch from the middle node). Most chains sit in archaeological level 1; a few (for example <code>RefitL1-L2</code>, <code>RefitL1-L2-NS</code>) span vertically between levels. With <strong>Point info</strong> enabled, hovering over a refit vertex opens a translucent green card with white text (in both Dark and Light themes): compact mode lists that node’s <code>id</code>, <code>name</code>, <strong>n</strong> and X/Y/Z; with <strong>Large info</strong> the card becomes a remounting pill (name, <strong>n</strong>, and each vertex as <code>[x,y,z]</code> in file order; branches keep <code>/</code>), not the hovered node’s X/Y/Z alone.</p>
+
+<p><strong>n</strong> counts <em>unique</em> elements (distinct <code>x,y,z</code> positions). When the same fragment is listed more than once in the file — for example, the centre of a star repeated on every spoke — it is still counted as a single element.</p>
+<div class="example">
+  <p>Star example (<code>RefitStar</code> in <code>sample.refits</code>): still one file row with the same three columns. One centre and five outward spokes are written in <code>points</code> as five directed branches separated by <code>/</code> (each branch <code>centre;tip</code>), so Direction can place a filled arrowhead at every tip:</p>
+  <br>
+  <table class="data refits" cellspacing="0" cellpadding="0">
+    <tr><th><code>id</code></th><th><code>name</code></th><th><code>points</code></th></tr>
+    <tr><td>1</td><td>RefitStar</td><td><code>2.430,4.405,-0.255;2.777,4.188,-0.292/2.430,4.405,-0.255;2.580,4.913,-0.317/2.430,4.405,-0.255;2.575,3.722,-0.298/2.430,4.405,-0.255;3.231,4.136,-0.251/2.430,4.405,-0.255;3.075,4.958,-0.356</code></td></tr>
+  </table>
+  <br>
+  <p>That single row yields five branches and six unique elements (1 centre + 5 tips). The centre coordinate is repeated once per spoke in <code>points</code>, but <strong>n</strong> still counts it as one element.</p>
+</div>
+<div class="example">
+  <p>Nodal Y example (<code>RefitNodal</code>): again one row. A main chain of five elements, then <code>/</code>, then a second branch that starts at the middle node and adds three more elements:</p>
+  <br>
+  <table class="data refits" cellspacing="0" cellpadding="0">
+    <tr><th><code>id</code></th><th><code>name</code></th><th><code>points</code></th></tr>
+    <tr><td>16</td><td>RefitNodal</td><td><code>6.200,6.800,-0.400;6.900,7.100,-0.390;7.600,7.400,-0.380/6.900,7.100,-0.390;7.650,6.050,-0.390</code></td></tr>
+  </table>
+  <br>
+</div>
+<p>Element markers always represent the elements listed in the file. Enabling <strong>Direction</strong> adds arrowheads at the branch tips without removing the node markers.</p>
+<p><strong>Black</strong> is a separate switch placed immediately above <strong>All</strong> / <strong>None</strong>. It is <strong>Off</strong> by default. When <strong>On</strong>, the entire refit drawing is painted monochrome — lines, nodes, Direction arrows and any other symbol parts — instead of the refit colour: <strong>black</strong> in Light mode, <strong>white</strong> in Dark mode (so it stays readable on the canvas). On <strong>Export</strong> (PNG/SVG), Black always uses <strong>black</strong> ink on the white paper sheet, even if the workspace is Dark. With Black on, the export legend does not list each remounting name (they are indistinguishable): the Refits block is a single black line labelled <strong>Refit</strong>.</p>
+<p>In a <strong>Zoom</strong> window, when refits are loaded, the bottom filter strip is divided into two columns: left = Group chips for the excavation points; right = chips for the loaded refits (each column has its own <strong>All</strong> / <strong>None</strong>). Without loaded refits, only the Group column is displayed.</p>
+<p class="to-toc"><a href="#toc">↑ Contents</a></p>
+
+<div >
+<h2 id="view3d">3D view</h2>
+
+<p>Open it from General → View → <strong>Open 3D view</strong>. Left-drag orbits, right-drag pans and the mouse wheel zooms; <strong>Fit</strong> re-frames the loaded data.</p>
+<ul>
+  <li><strong>Draw</strong> — Points / Vectors / Both for the 3D scatter (independent of the main General → Draw control while the window is open).</li>
+  <li><strong>Size</strong> — point radius in <strong>pixels</strong> on this window (not the General → Point millimetre size, and not the Size boxes).</li>
+  <li ><strong>Size boxes in 3D</strong> — when General → Point → Size is On, the 3D window displays the same real-size boxes (with P1 at the base, either oriented or axis-aligned (AABB)) instead of dots when Draw is set to Points or Both. Transparent and opaque rendering, as well as vector positioning on the base or upper face, follow the dock settings. Toggling Size or Transparent automatically refreshes an open 3D window. The 3D Size slider still controls only marker and shaft thickness in pixels.</li>
+  <li><strong>Arrow</strong> — vector arrowhead size in millimetres.</li>
+  <li><strong>Group</strong> — <strong>All</strong>, <strong>None</strong> and <strong>Invert</strong>, plus one chip per value (same categories as the main dock).</li>
+  <li><strong>Axes</strong> — XYZ triad on screen only.</li>
+  <li><strong>Box</strong> — data bounding-box wireframe (also included on export).</li>
+  <li><strong>Labels</strong> — side lengths and metre ticks on the box edges (requires Box on; also exported).</li>
+  <li><strong>Compass</strong> — metre-scaled XYZ compass drawn in a framed panel under the exported 3D figure.</li>
+  <li><strong>Export</strong> / <strong>Close</strong> — save a figure from this window, or close it.</li>
+</ul>
+<p>Exporting from the 3D window produces a framed <strong>perspective</strong> figure (not a map at 1∶N), so the Scale options of the 2D export dialog do not appear. Paper size, PNG/SVG, resolution, title, legend and plot colour work as for the 2D views; Box, Labels and Compass follow the 3D switches. Loaded remountings that pass the Refits On / chip / XYZ filters are drawn in 3D when projected.</p>
+<p class="to-toc"><a href="#toc">↑ Contents</a></p>
+</div>
 
 <h2 id="export">Saving a figure</h2>
 
@@ -356,12 +752,14 @@ nivell
   <li><strong>Format and page</strong> — export as PNG or SVG, on an A5, A4, A3, A2 or A1 page in portrait or landscape orientation. The exported page background is always white, regardless of the workspace's Dark / Light setting.</li>
   <li><strong>Scale</strong> — choose <strong>Automatic</strong> to calculate a suitable 1∶N scale that fits the figure on the selected page, or <strong>Custom 1∶N</strong> to enter your own denominator. The default custom denominator is N = 20, but other values are allowed. Custom scale preserves the chosen N and displays the resulting physical drawing size.</li>
   <li><strong>Frame</strong> — draws a complete rectangular frame around the data area. The frame encloses the full footprint; it is not limited to the L-shaped coordinate axes.</li>
-  <li><strong>Grid</strong> — adds metric grid lines and/or excavation-square divisions. These lines are drawn slightly thicker than the frame so that the grid cells remain legible in the exported figure.</li>
+  <li><strong>Grid</strong> — adds metric grid lines and/or excavation-square divisions. On export (PNG and SVG) the grid is drawn <strong>under</strong> points, vectors and refits; the frame, ticks and scale bar stay on top. Grid lines are slightly thicker than the frame so cells remain legible.</li>
   <li><strong>Scale bar</strong> — the exporter normally uses a 50&nbsp;cm black-and-white scale bar. At very small or very large 1∶N scales, it may choose a different length to keep the bar readable. The numerical scale (for example, <strong>1∶50</strong>) is printed beside it.</li>
-  <li><strong>Include legend</strong> — enabled by default. The legend identifies the Group categories using their assigned colours and Point model symbols. It is placed beside the drawing frame when there is enough space; otherwise, it is placed below the frame in columns.</li>
+  <li><strong>Include legend</strong> — enabled by default. When points are drawn, the legend lists Group categories (colour + Point model). When remountings are projected (<strong>Refits → On</strong>), a second section lists each visible refit by <strong>name</strong> with a line swatch. Both sections can appear together. The legend is placed beside the drawing frame when there is enough space; otherwise it is placed below the frame in columns.</li>
   <li><strong>Title and background</strong> — you can add an optional title and subtitle, and apply an optional fill colour to the plot area. The fill is restricted to the area inside the coordinate axes.</li>
   <li><strong>PNG resolution</strong> — choose 96, 150, 300 or 600 dpi. This setting controls the raster export resolution and is also used when sampling density for the paper figure.</li>
   <li><strong>Density</strong> — when density is active, the exported figure follows the density display on screen, including Stretch&nbsp;Z, the Min/Max colour range and palette inversion.</li>
+  <li ><strong>Level labels</strong> — when Density is active, sets the size (6–36&nbsp;pt) of the isoline value labels on the figure.</li>
+  <li ><strong>Size boxes</strong> — when General → Point → Size is On, the exported figure uses the same fill as on screen: opaque by default, or semi-transparent when <strong>Transparent</strong> is On. Vectors on that figure follow the same rule as on screen: on the base when Transparent is On; on the box top face (contrasted fill + fine rim) when the boxes are opaque.</li>
 </ul>
 <div class="example">
   <div class="example-title">Example</div>
@@ -371,12 +769,13 @@ nivell
 
 <h2 id="reset">Reset buttons</h2>
 
-<table>
+<table class="data" cellspacing="0" cellpadding="0">
   <tr><th>Where</th><th>What it restores</th></tr>
   <tr><td>Resources → Filter → <strong>Reset</strong></td><td>Restores the full available X, Y and Z coordinate ranges. Other display settings are unchanged.</td></tr>
   <tr><td>Resources → Stretch&nbsp;Z → <strong>Reset</strong></td><td>Sets the vertical exaggeration Factor to 1 (true vertical scale).</td></tr>
   <tr><td>Options → <strong>Reset</strong></td><td>Turns all Group categories on; restores the full X/Y/Z ranges and default symbol sizes; sets Draw to Points and Adaptive off; and fits the drawing panes again, including any open Zoom or 3D view. Density and the Dark / Light appearance setting are left unchanged.</td></tr>
 </table>
+<p >Options → <strong>Reset</strong> also turns <strong>Size</strong> and <strong>Transparent</strong> off, turns vector <strong>Fixed</strong> off, returns <strong>Z step</strong> and the screen <strong>DPI</strong> to Auto, restores the default arrow size and vector Length, and clears any active Measure pair and the Find selection.</p>
 <p class="to-toc"><a href="#toc">↑ Contents</a></p>
 
 <h2 id="limits">What it does not do</h2>
@@ -384,7 +783,7 @@ nivell
 <ul>
   <li>It does not add its drawings as map layers on the main QGIS canvas. Within <a href="https://arche.iphes.cat">ArcheSystem</a>, the full desktop application for archaeostratigraphic analysis is <a href="https://arche.iphes.cat/analytics/ARSYSplot">ARSYSplot</a>. This plugin is the QGIS companion viewer, not a replacement for that application.</li>
   <li>The 3D view is a lightweight scatter plot implemented with Qt. It is <strong>not</strong> based on the QGIS 3D engine and does not provide the full functionality of that engine.</li>
-  <li>There is no separate “Arche10-only” import button. <strong>Arche10</strong> is the ArcheSystem reference program for recording field data; its tables are fully compatible inside the suite. Exports from Arche10 can be loaded here as CSV (or spreadsheet). In the browser, <strong>ARSYSplotLite</strong> offers the Arche10 / Excel units workflow; this plugin reads Excel and ODS through QGIS GDAL/OGR.</li>
+  <li>There is no separate “Arche10-only” import button. <strong>Arche10</strong> is the ArcheSystem reference field-recording schema. CSV/spreadsheet import follows the mapping rules in <a href="#data">Your data</a>.</li>
 </ul>
 <p>Needs QGIS <strong>3.22+</strong> (tested on 3.40 / 3.44), Processing Heatmap and Contour. Licence: <strong>GNU GPL-2.0-or-later</strong>. Suite: <a href="https://arche.iphes.cat">ArcheSystem</a> · <a href="https://arche.iphes.cat/analytics">Analytics</a>.</p>
 <p class="to-toc"><a href="#toc">↑ Contents</a></p>

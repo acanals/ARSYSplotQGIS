@@ -2,8 +2,8 @@
 name=ARSYSplotQGIS
 qgisMinimumVersion=3.22
 qgisMaximumVersion=3.99
-description=Archaeostratigraphic workspace for excavation XYZ points: plan, sections, vectors (improved sense), A–B profile, density, Find, PNG export and 3D
-version=0.3.1
+description=Archaeostratigraphic workspace for excavation XYZ points: plan, sections, vectors, Size boxes, density (Custom ramp), refits, A–B profile, Find, session prefs, PNG export and 3D
+version=0.4.0
 author=Antoni Canals-Salomó (URV IPHES-CERCA)
 email=archesystem@iphes.cat
 about=ARSYSplotQGIS is a QGIS 3 plugin developed as the QGIS counterpart of ARSYSplotLite, part of the ArcheSystem archaeological software suite developed at IPHES-CERCA URV.
@@ -12,37 +12,40 @@ about=ARSYSplotQGIS is a QGIS 3 plugin developed as the QGIS counterpart of ARSY
 
     WORKSPACE AND VIEWS
     - Opens in its own workspace, independent of the QGIS map canvas and layer legend.
-    - Three linked 2D views: plan (X/Y), longitudinal section (X/Z) and transversal section (Y/Z).
+    - Three linked 2D views: plan (X/Y), longitudinal section (X/Z) and transversal section (Y/Z), plus Resources.
     - Optional Stretch Z on the section views (vertical exaggeration; tick labels stay in real metres). Off by default.
     - Optional cross-view hover: highlight the same record across the three main panes. Off by default.
     - Optional Measure (two-click distance in real metres) and live cursor Coordinates.
-    - Optional 3D scatter view (X/Y/Z), with orbit, pan and zoom (plugin Qt viewer — not QGIS 3D).
+    - Optional 3D scatter view (X/Y/Z), with orbit, pan and zoom (plugin Qt viewer — not QGIS 3D); Size boxes when enabled.
 
     DATA AND FILTERING
-    - Import CSV (comma, semicolon, tab or pipe) or spreadsheets (.xlsx / .ods / .xls via GDAL/OGR), load sample data or use a selected QGIS point layer.
+    - Import CSV (comma, semicolon, tab or pipe) or spreadsheets (.xlsx / .ods / .xls via GDAL/OGR), load sample data, use a selected QGIS point layer, or reload the last file (Last).
     - Map P1 (X, Y, Z) as the object position and optionally P2 → P3 for orientation vectors.
     - Per-row normalisation shared with ARSYSplot / Lite: P1-only (missing Z → 0); P1+P2 → midpoint + stored P2→P3; P1+P2+P3 kept; P2+P3 → P1 midpoint.
-    - Colour points by group field (material, level, category, taxonomy, etc.).
+    - Colour points by group field (material, level, category, taxonomy, etc.); Group None switch stashes and restores chip selection.
     - Optional style file to set colour and marker shape per group.
-    - Filter by group and X, Y and Z coordinate ranges.
+    - Filter by group and X, Y and Z coordinate ranges; status shows visible / total points.
     - Find: exact-word attribute search with hit table and green selection ring.
     - Adaptive frame to fit the full or filtered dataset.
+    - Display preferences and last import mapping stored in QGIS settings (QgsSettings); Last reloads the file and reapplies the snapshot.
     - Options → To QGIS layer: publish the full loaded table as a project memory layer (filters ignored).
 
-    VECTORS AND ANGLES
+    VECTORS, SIZE AND ANGLES
     - Draw Points, Vectors, Both or None. Geometric axis after import is P2→P3.
     - Arrow sense uses the improved method (adaptive flip when the vertical component points “up”), aligned with ARSYSplot / Lite.
     - Optional Fixed shaft length in centimetres, centred on P1 (default Off; real P2–P3 length when Off).
+    - Optional Size boxes from llarg / ample / gruix (mm), with Transparent fill; drawn in 2D and in the 3D view.
     - Attributes G_orientacio and G_pendent filled on import (existing finite values kept); Resources → Orientation → Recalculate overwrites from the axis.
 
-    PROFILE
+    PROFILE AND REFITS
     - Manual A–B profile on Plan (Wide in cm): vertical prism; LONG/TRANS sections; CSV and To QGIS export.
     - Density and Profile are mutually exclusive on screen; General → Redraw parks both and shows the loaded data.
+    - Optional .refits remounting chains on plan, sections and 3D (never in Density).
 
     DENSITY AND EXPORT
     - Open the Density tab to build the kernel-density surface (no On switch).
     - Heatmaps and isolines, with five kernel functions; isolines include the outer Min edge of the first class.
-    - Adjustable radius, cell size, colour palette, Min/Max, isoline count, labels and opacity.
+    - Adjustable radius, cell size, colour palette (including ARSYS and Custom start/end colours), Min/Max, isoline count, labels and opacity.
     - Independent zoom and PNG export for each 2D view, with configurable titles, backgrounds and resolution (96–600 dpi).
 
     REQUIREMENTS
@@ -65,8 +68,17 @@ experimental=False
 deprecated=False
 hasProcessingProvider=False
 server=False
-tags=archaeology,archaeostratigraphy,excavation,stratigraphy,heatmap,kde,isolines,profile,3d,csv,points,sections
-changelog=0.3.1
+tags=archaeology,archaeostratigraphy,excavation,stratigraphy,heatmap,kde,isolines,profile,3d,csv,points,sections,refits
+changelog=0.4.0
+    - Load Data → Last: reload the last CSV/spreadsheet with its import mapping
+    - Persist display prefs, Group chips, XYZ filter spans, colours/refits paths and window geometry via QgsSettings
+    - Group None switch: hide all chips while stashing selection; Off restores it
+    - Status line: visible / total points (unfiltered total cached for memory layers)
+    - Size boxes from llarg/ample/gruix (mm) on plan/sections and in 3D; optional Transparent fill
+    - 3D: near-plane clipping for close zoom (no artificial zoom limit); Size LOD keeps volumes while dragging
+    - Density: Custom colour ramp with Start/End pickers under the Resources scale; palette renamed ARSYS (was Archeo)
+    - Help and README updated for the new controls
+    0.3.1
     - Vectors: improved arrow sense (adaptive flip on significant upward Δz), same method as ARSYSplot / Lite
     - Fixed shaft length in centimetres centred on P1 (default Off); Arrow size remains mm for the head
     - G_orientacio / G_pendent written on import (keep finite file values); Resources → Orientation → Recalculate overwrites from P2→P3
@@ -95,7 +107,7 @@ changelog=0.3.1
     - Sharper markers at small sizes; Fit on main canvases; Zoom window icon toolbar
     - Use selected layer: import P2/P3 vectors with the same field hints as CSV
     - Density: clearer screen/export fill, isoline labels in pt (level labels only when Density is on)
-    - Archeo palette default dark→cream; Invert flips the ramp
+    - ARSYS palette default dark→cream; Invert flips the ramp
     0.2.3
     - Density Min/Max: one control for plan, X/Z and Y/Z, applied to each view’s own KDE peak (fixes section peak holes)
     - Density fill stays on the styled KDE raster; isolines are lines only

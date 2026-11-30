@@ -7,10 +7,10 @@
 # Matched to bundled sample.csv (material / categoria).
 
 material
-lithic;#c9b896;cross
-bone;#e8dcc8;circle
-Block;#8a6a4a;square
-charcoal;#3a342e;diamond
+lithic;#0761f2;cross
+bone;#e6cf09;circle
+Block;#e6092e;square
+charcoal;#8c6135;diamond
 
 categoria
 ascla;#6b8f71;triangle

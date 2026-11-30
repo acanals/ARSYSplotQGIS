@@ -62,9 +62,9 @@ The ZIP archive must contain a folder named `ARSYSplotQGIS`, with `metadata.txt`
 1. Open ARSYSplotQGIS.
 2. Click **Load sample** to load the bundled `sample.csv` file. No file selection dialog is required.
 
-   Alternatively, use **Import CSV** to import your own data, or **Use selected layer** to work with an existing point layer in the QGIS project.
+   Alternatively, use **Import** for your own CSV/spreadsheet, **Use selected layer** for a QGIS point layer, or **Last** to reload the previous file with saved display settings.
 
-3. Use the coloured chips under **Group** to show or hide individual classes. **All** and **None** enable or disable all groups.
+3. Use the coloured chips under **Group** to show or hide individual classes. The **None** switch hides every group (stashing the selection) and restores it when turned Off.
 4. Adjust the **X, Y and Z** sliders to restrict the spatial extent of the displayed data.
 5. Navigate the views:
    - Mouse wheel: zoom in/out.
@@ -142,7 +142,7 @@ The Group panel controls how the archaeological data is classified and displayed
 
 - **Field** — selects the attribute used to colour the points. It defaults to `group` after CSV import, or to the column mapped during import.
 - **Coloured chips** — one for each unique attribute value. Click a chip to show or hide that group.
-- **All / None** — quickly enable or disable all groups.
+- **None** — On hides every group while remembering the chip selection; Off restores that selection (or all groups if nothing was stashed).
 - **Empty values** — missing or empty attributes are displayed as `(empty)`.
 - **Load colours…** — optional ``.colors`` file (field sections + ``value;colour;shape``) shared with Lite / ARSYSplot. **Clear** drops it. Bundled example: `data/sample.colors`.
 
@@ -176,7 +176,14 @@ The initial limits are calculated from the available coordinates (P1, P2, P3 or 
 
 ### Orientation (Resources)
 
-**Recalculate** recomputes **`G_orientacio`** and **`G_pendent`** for every row that has a vector axis, using the improved P2→P3 method. Existing values are overwritten. Rows without an axis are skipped. Group/XYZ filters do not limit which rows are updated.
+**`G_orientacio`** / **`G_pendent`** are the **numeric** angle fields (not the text fields `orientacio` / `pendent`):
+
+- **`G_orientacio`** — azimuth in degrees, **0–360°**. **0° = North**, increasing **clockwise**.
+- **`G_pendent`** — inclination in degrees, **0–90°** from the horizontal (0° = flat, 90° = vertical).
+
+**On import:** finite values already in the file are kept; empty cells are filled if the row has a vector (P2→P3, or P1→P2 when P3 is missing), using the **improved method** (geometric axis P2→P3; if the vertical component is significant and points “up”, the sense is flipped so azimuth and inclination follow the downslope / tip direction — same sense as the drawn arrows).
+
+**Resources → Orientation → Recalculate** **overwrites** both fields for every loaded row that has a vector axis (full table in memory; Group/XYZ filters ignored; CSV/spreadsheet on disk unchanged). Rows without an axis are skipped.
 
 ### Stretch Z (Resources)
 
@@ -207,13 +214,19 @@ Select which elements are displayed in the three 2D views.
 
 **Point size** and **Arrow size** sliders control marker and arrow-head size (mm) across all three 2D views.
 
-After import the geometric axis is always **P2 → P3**. The drawn arrow **sense** follows the **improved method** shared with ARSYSplot / Lite: if the vertical component is significant and points “up” (|Δz|/L > 0.15 and Δz > 0), the shaft is flipped so the tip follows the inclination / downslope sense. Angles use the same rule.
+After import the geometric axis is always **P2 → P3**. The drawn arrow **sense** follows the same **improved method** used for **`G_orientacio`** / **`G_pendent`** and for **Resources → Orientation → Recalculate** (shared with ARSYSplot / Lite): if the vertical component is significant and points “up” (|Δz|/L > 0.15 and Δz > 0), the shaft is flipped so the tip follows the downslope / tip direction. Those numeric fields are azimuth **0–360°** (North = 0°, clockwise) and inclination **0–90°** from horizontal — not the text fields `orientacio` / `pendent`.
 
 **Fixed** (Off by default) draws every shaft at the same **Length** in centimetres, **centred on P1**; Off keeps the real P2–P3 length (possibly reversed by the improved sense). Use Fixed to compare orientations, not object sizes.
 
-On import the plugin writes **`G_orientacio`** (azimuth 0–360°, North = 0°, clockwise) and **`G_pendent`** (inclination 0–90° from horizontal) when they are missing or empty; finite values already in the file are kept. **Resources → Orientation → Recalculate** overwrites both fields from the current axis (full table; filters ignored).
+**Size** (Off by default) draws real-size boxes from **llarg / ample / gruix** (mm): **P1** = centre of the base on the ground; **P2→P3** = long axis of that base; **gruix** rises from the base. **Transparent** uses a semi-transparent fill. Boxes appear on plan, sections and in the open **3D** view when Size is On.
+
+**On import:** finite **`G_orientacio`** / **`G_pendent`** values already in the file are kept; empty cells are filled from the vector axis with the improved method. **Recalculate** later overwrites both fields for the full table in memory (filters ignored; file on disk unchanged).
 
 Vector display options remain disabled until the imported data contains orientation coordinates (P2/P3 after normalisation, or legacy P1/P2).
+
+### Last file and saved preferences
+
+**Load Data → Last** reloads the last CSV/spreadsheet used with this plugin (same import mapping). Display preferences (theme, Draw, Point/Vector/View options, Density parameters including Custom colours, Stretch Z, Cross-view, Group field and chips, XYZ filter spans, `.colors` / `.refits` paths, window size) are stored in QGIS settings (`QgsSettings`) and restored when you reopen the plugin. Opening the plugin does **not** auto-load the data file — use Last (or Import / Sample / layer). Profile picks, Measure and Find queries are not persisted.
 
 ### Density
 
@@ -227,7 +240,7 @@ Density calculations use QGIS Processing (**heatmap KDE**). The fill is the **st
 | --- | --- |
 | **Show** | Display Heatmap, Isolines or Both |
 | **Fill** | **Bands** = discrete colour classes on the raster; **Cloud** = smooth interpolated colour. Same KDE either way. |
-| **Colour** | Select the colour palette (Archeo, Viridis, Plasma, Magma, Inferno, etc.). **Invert** is under Resources → Density scale. |
+| **Colour** | Select the colour palette (ARSYS, Viridis, Plasma, Magma, Inferno, **Custom**, etc.). **Invert** and, for Custom, **Start / End** colour buttons are under Resources → Density scale. |
 | **Min / Max** | One colour stretch for plan, X/Z and Y/Z. UI values are taken from the plan peak, then applied as **fractions of each view’s own peak** (Auto Max = 100% local peak). Below Min is not painted. |
 | **Auto** | Automatically set Min to the 2% cumulative cut of positive plan cells and Max to the plan peak |
 | **Radius** | Kernel bandwidth, expressed in map units. **Auto** suggests a suitable radius and cell size based on the data extent. |
@@ -252,7 +265,18 @@ For section views, kernel dimensions are adjusted to prevent circular kernels fr
 
 ### Find
 
-**Options → Find** searches attributes with exact words (AND/OR). Hits appear in a table; click a row for a green ring on the three views and a detail card. **Clear selection** removes the ring without clearing the query.
+**Options → Find** searches attributes with exact words (AND/OR). Hits appear in a table; click a row for a green ring on the three views and a detail card. **Clear selection**, **General → Redraw**, or ~15 s without a new selection removes the ring (query kept).
+
+### Refits
+
+**Options → Refits** loads archaeological remounting chains from a ``*.refits`` file (UTF-8, ``|`` delimiter):
+
+```
+id|name|points
+1|Refit1|2.822,8.437,-0.354;2.850,8.410,-0.360;2.900,8.390,-0.355
+```
+
+Each row is one or more ordered 3D polylines (same metres / CRS as the loaded points). Separate **directed branches** with ``/`` (e.g. star spokes or a nodal Y) so each tip gets its own Direction arrow. Load excavation data first, then **Load…**. The **On** switch projects remountings (**Off** hides them without unloading). Refits are drawn on Plan, Longitudinal, Transversal and in the open **3D** view (and on Profile when they intersect the A–B prism). They are **never** included in Density (KDE). **Line** chooses stroke style (Line / Dots / Dash / Dash-dot) and width (mm). **Direction** toggles end arrows; **Arrow** sets size in mm (free). **Nodes** picks the marker for each element (same shapes as Point → Model, or **None**); **Dim** sets marker size; **Black** paints the whole remounting monochrome (line, nodes and arrow): black in Light, white in Dark on screen; Export (PNG/SVG) always uses black ink on the white sheet. Element count always matches the file. **Direction** adds a filled arrow in the refit colour at each branch tip (it does not remove nodes). With **Point info** on, hovering a refit vertex shows a green translucent card (white text) for that node (`id`, `name`, **n**, X/Y/Z). **Large info** switches to a remounting pill: name, **n**, and each vertex as `[x,y,z]` in file order (not the hovered node’s coordinates alone). Bundled example: `data/sample.refits` (mostly two-element pairs; exceptions **RefitStar** and **RefitNodal**; a few chains span levels, e.g. `RefitL1-L2`).
 
 ### Zoom Windows and Export
 
@@ -288,7 +312,7 @@ Navigation:
 - **Export** — save the 3D scatter plot as PNG.
 - **Esc** — close the window.
 
-The 3D view shares the group colours and drawing modes of the main workspace. Group visibility, point size and arrow size can also be adjusted.
+The 3D view shares the group colours and drawing modes of the main workspace. Group visibility, point size, arrow size and **Size** boxes (when enabled) follow the main workspace. Close zoom uses near-plane clipping so shafts do not streak across the view.
 
 The renderer is based on **Qt painting**. It does not initialise or use the QGIS 3D engine.
 
@@ -317,7 +341,7 @@ The QGIS Plugin Repository requires a GPL-compatible licence.
 
 The following features are not available in this version:
 
-- Saving and restoring sessions with embedded data.
+- Saving and restoring a full session that embeds the point table itself (prefs and Last-file path are stored; the CSV must still be on disk).
 - Exporting or adding density isolines / the KDE raster directly to the QGIS project (use Profile → To QGIS or Options → To QGIS layer for points).
 
 See the [issue tracker](https://github.com/acanals/ARSYSplotQGIS/issues) for planned improvements and development updates.

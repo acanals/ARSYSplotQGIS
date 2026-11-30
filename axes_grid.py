@@ -59,13 +59,25 @@ SCREEN_BG = QColor('#161411')
 
 def draw_legend_marker(painter, cx, cy, r, shape, color):
     """Paint a Point-model glyph (colour + shape) for export/screen legends."""
-    shape = resolve_marker_shape(shape)
     fill = QColor(color) if color is not None else QColor('#888888')
     if not fill.isValid():
         fill = QColor('#888888')
     rim = QColor(20, 20, 20, 160)
     pen_w = max(0.7, float(r) * 0.18)
     cx, cy, r = float(cx), float(cy), max(1.2, float(r))
+
+    # Remounting polyline swatch (not a Point model).
+    if str(shape or '').strip().lower() == 'line':
+        stroke = QPen(
+            fill, max(1.3, r * 0.5), Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin,
+        )
+        painter.setPen(stroke)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawLine(QPointF(cx - r * 1.5, cy), QPointF(cx + r * 1.5, cy))
+        return
+
+    shape = resolve_marker_shape(shape)
 
     if shape in ('cross', 'cross2'):
         stroke = QPen(fill, max(1.0, r * 0.38), Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap, Qt.PenJoinStyle.MiterJoin)
@@ -131,7 +143,10 @@ def _unpack_legend_item(item):
     if item is None:
         return '', QColor('#888888'), DEFAULT_MARKER
     if len(item) >= 3:
-        return item[0], item[1], resolve_marker_shape(item[2])
+        shape = item[2]
+        if str(shape or '').strip().lower() == 'line':
+            return item[0], item[1], 'line'
+        return item[0], item[1], resolve_marker_shape(shape)
     if len(item) == 2:
         return item[0], item[1], DEFAULT_MARKER
     return str(item), QColor('#888888'), DEFAULT_MARKER
@@ -393,11 +408,21 @@ def paint_paper_axes(
     fmt_v=None,
     scale_n=None,
     z_step=None,
+    stage='all',
 ):
     """Axes, metre grid and scale bar in output pixels (paper).
 
-    Returns ``(bar_metres, bar_px)`` for placing the 1∶N label next to the bar.
+    ``stage``:
+      - ``'all'`` — grid + chrome (legacy single pass)
+      - ``'grid'`` — metre network only (draw **under** map layers)
+      - ``'chrome'`` — frame, ticks, labels, scale bar (draw **over** map)
+
+    Returns ``(bar_metres, bar_px)`` for placing the 1∶N label next to the bar
+    when chrome is painted; ``None`` for ``stage='grid'``.
     """
+    stage_key = str(stage or 'all').strip().lower()
+    if stage_key not in ('all', 'grid', 'chrome'):
+        stage_key = 'all'
     dx = max(xmax - xmin, 1e-9)
     dy = max(ymax - ymin, 1e-9)
     pw = max(right - left, 1.0)
@@ -434,7 +459,10 @@ def paint_paper_axes(
     tick_len = mm_to_px(PAPER_TICK_LEN_MM, dpi)
 
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    if show_grid:
+    # Grid under finds / refits / density (export paints stage='grid' first).
+    if show_grid and stage_key in ('all', 'grid'):
+        painter.save()
+        painter.setClipRect(QRectF(left, top, right - left, bottom - top))
         painter.setPen(QPen(GRID_PAPER, grid_w))
         for tick in h_ticks:
             x = sx(tick)
@@ -446,6 +474,9 @@ def paint_paper_axes(
             if y < top - 0.5 or y > bottom + 0.5:
                 continue
             _line(painter, left, y, right, y)
+        painter.restore()
+    if stage_key == 'grid':
+        return None
 
     # Complete data-frame outline (Lite export rect), not only the L-axes.
     painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -616,6 +647,31 @@ def prefer_legend_place(
     return 'below'
 
 
+def _normalize_legend_blocks(blocks=None, items=None, field=None):
+    """Return ``[(heading, items), …]`` from blocks or a single field+items.
+
+    ``heading is None`` means no section title (item row only) — used when
+    Refits → Black collapses to a single ``Refit`` swatch.
+    """
+    out = []
+    if blocks is not None:
+        for heading, its in blocks or ():
+            its = list(its or [])
+            if heading is None:
+                if its:
+                    out.append((None, its))
+                continue
+            heading = str(heading or '').strip() or 'Legend'
+            if its or heading:
+                out.append((heading, its))
+        return out
+    items = list(items or [])
+    heading = str(field or '').strip() or 'Legend'
+    if items or heading:
+        out.append((heading, items))
+    return out
+
+
 def paper_legend_plan(
     items, field, plot_h_px, plot_w_px, dpi,
     prefer_place=None,
@@ -623,29 +679,52 @@ def paper_legend_plan(
     avail_w_mm=None, avail_h_mm=None,
     paper_w_mm=None, paper_h_mm=None,
     type_scale=1.0,
+    blocks=None,
 ):
     """Choose side (1 column) vs below (multi-column) for a complete legend.
+
+    ``blocks`` is optional ``[(heading, items), …]`` (Group + Refits). When
+    omitted, ``items`` + ``field`` form a single block (legacy callers).
 
     Placement prefers leftover letterbox space / paper orientation when the
     sizes are provided; otherwise falls back to “fits in height → side”.
     ``type_scale`` grows row/glyph sizes with paper format (√ vs A4).
     """
-    items = list(items or [])
+    cleaned = _normalize_legend_blocks(blocks=blocks, items=items, field=field)
     ts = max(0.85, float(type_scale or 1.0))
     row_h = mm_to_px(3.6 * ts, dpi)
-    head_h = row_h + mm_to_px(0.8 * ts, dpi) if (field or items) else 0.0
-    col_w = _legend_col_width_px(items, field, dpi, type_scale=ts)
-    n = len(items)
+    head_h = row_h + mm_to_px(0.8 * ts, dpi)
+    section_gap = mm_to_px(1.6 * ts, dpi)
+    all_items = []
+    for _h, its in cleaned:
+        all_items.extend(its)
+    titled = [h for h, _ in cleaned if h is not None]
+    widest_h = max(titled, key=len, default=field or 'Legend')
+    # Include untitled item labels (e.g. Black → "Refit") in width.
+    for _h, its in cleaned:
+        if _h is not None:
+            continue
+        for it in its or ():
+            name, _c, _s = _unpack_legend_item(it)
+            if name and len(str(name)) > len(str(widest_h)):
+                widest_h = str(name)
+    col_w = _legend_col_width_px(all_items, widest_h, dpi, type_scale=ts)
+    n = len(all_items)
+    n_heads = len(titled)
     plot_h_px = max(1.0, float(plot_h_px))
     plot_w_px = max(1.0, float(plot_w_px))
+    # Heads + gaps take vertical room on the side; approximate as extra rows.
+    head_rows = max(0, n_heads) + max(0, n_heads - 1) * 0.4
     body_h = max(row_h, plot_h_px - head_h)
     rows_side = max(1, int(body_h / row_h))
+    n_eff = n + int(math.ceil(head_rows))
 
-    if n == 0:
+    if n == 0 and n_heads == 0:
         return {
             'place': 'side', 'n_cols': 1, 'rows_per_col': 1,
-            'col_w': col_w, 'total_w': col_w, 'total_h': head_h,
-            'row_h': row_h, 'head_h': head_h, 'n': 0,
+            'col_w': col_w, 'total_w': col_w, 'total_h': 0.0,
+            'row_h': row_h, 'head_h': head_h, 'section_gap': section_gap,
+            'n': 0, 'blocks': [],
         }
 
     place = prefer_place
@@ -657,43 +736,61 @@ def paper_legend_plan(
         ):
             place = prefer_legend_place(
                 drawn_w_mm, drawn_h_mm, avail_w_mm, avail_h_mm,
-                paper_w_mm, paper_h_mm, n, rows_side,
+                paper_w_mm, paper_h_mm, n_eff, rows_side,
             )
         else:
-            place = 'side' if n <= rows_side else 'below'
-    if place == 'side' and n > rows_side:
+            place = 'side' if n_eff <= rows_side else 'below'
+    if place == 'side' and n_eff > rows_side:
         place = 'below'
 
     if place == 'side':
+        total_h = (
+            n_heads * head_h + n * row_h
+            + section_gap * max(0, len(cleaned) - 1)
+        )
         return {
             'place': 'side', 'n_cols': 1, 'rows_per_col': rows_side,
             'col_w': col_w, 'total_w': col_w,
-            'total_h': head_h + n * row_h,
-            'row_h': row_h, 'head_h': head_h, 'n': n,
+            'total_h': total_h,
+            'row_h': row_h, 'head_h': head_h, 'section_gap': section_gap,
+            'n': n, 'blocks': cleaned,
         }
 
-    # Below: pack left with natural column width (do not stretch across the plot).
-    # Prefer a single row when every entry fits.
+    # Below: pack each section's items in columns; stack sections vertically.
     natural_w = float(col_w)
     max_cols = max(1, int(plot_w_px / max(natural_w, 1.0)))
-    if n <= max_cols:
-        n_cols = n
-        rows = 1
+    if n <= max_cols and n_heads <= 1:
+        n_cols = max(1, n)
+        rows = 1 if n else 0
         col_w = natural_w
     else:
         n_cols = max_cols
-        rows = max(1, int(math.ceil(n / float(n_cols))))
-        max_rows = max(2, int(math.ceil(n / 3.0)))
-        while rows > max_rows and n_cols < n:
+        # Rows = sum over sections of ceil(n_i / n_cols)
+        rows = 0
+        for _h, its in cleaned:
+            ni = len(its)
+            rows += max(1, int(math.ceil(ni / float(n_cols)))) if ni else 0
+        max_rows = max(2, int(math.ceil(max(n, 1) / 3.0)))
+        while rows > max_rows and n_cols < max(n, 1):
             n_cols += 1
-            rows = max(1, int(math.ceil(n / float(n_cols))))
+            rows = 0
+            for _h, its in cleaned:
+                ni = len(its)
+                rows += (
+                    max(1, int(math.ceil(ni / float(n_cols)))) if ni else 0
+                )
         col_w = min(natural_w, plot_w_px / float(max(n_cols, 1)))
     total_w = min(plot_w_px, n_cols * col_w)
+    total_h = (
+        n_heads * head_h + rows * row_h
+        + section_gap * max(0, len(cleaned) - 1)
+    )
     return {
         'place': 'below', 'n_cols': n_cols, 'rows_per_col': rows,
         'col_w': col_w, 'total_w': total_w,
-        'total_h': head_h + rows * row_h,
-        'row_h': row_h, 'head_h': head_h, 'n': n,
+        'total_h': total_h,
+        'row_h': row_h, 'head_h': head_h, 'section_gap': section_gap,
+        'n': n, 'blocks': cleaned,
     }
 
 
@@ -719,69 +816,99 @@ def paper_legend_below_height_mm(plan, dpi=96.0):
 
 def paint_paper_legend(
     painter, items, field, x, top, bottom, dpi, ink, plan=None,
-    type_scale=1.0,
+    type_scale=1.0, blocks=None,
 ):
-    """Full group legend (side or below). Returns width used (px)."""
-    items = list(items or [])
-    if not items and not field:
-        return 0.0
+    """Full legend (side or below). Supports Group + Refits via ``blocks``.
+
+    Returns width used (px).
+    """
     ts = max(0.85, float(type_scale or 1.0))
     if plan is None:
         avail_h = max(1.0, float(bottom) - float(top))
         plan = paper_legend_plan(
             items, field, avail_h, mm_to_px(22, dpi), dpi, type_scale=ts,
+            blocks=blocks,
         )
+    cleaned = plan.get('blocks')
+    if cleaned is None:
+        cleaned = _normalize_legend_blocks(blocks=blocks, items=items, field=field)
+    if not cleaned:
+        return 0.0
+
     n_cols = int(plan['n_cols'])
-    rows_per_col = int(plan['rows_per_col'])
+    rows_per_col = int(plan.get('rows_per_col') or 1)
     col_w = float(plan['col_w'])
     total_w = float(plan['total_w'])
     row_h = float(plan['row_h'])
     head_h = float(plan['head_h'])
+    section_gap = float(plan.get('section_gap') or 0.0)
     place = plan.get('place') or 'side'
 
     font = QFont()
     font.setPixelSize(pt_to_px(7.0 * ts, dpi))
-    font.setBold(True)
-    painter.setFont(font)
-    painter.setPen(ink)
-    heading = field or 'Legend'
-    painter.drawText(
-        QRectF(x, top, total_w, row_h),
-        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-        heading,
-    )
-    ly0 = top + head_h
-    font.setBold(False)
-    painter.setFont(font)
-    metrics = painter.fontMetrics()
     r = max(1.4, mm_to_px(1.1 * ts, dpi))
     text_x0 = r * 2 + mm_to_px(1.6 * ts, dpi)
     text_w = max(4.0, col_w - text_x0 - mm_to_px(1.0 * ts, dpi))
-    for i, item in enumerate(items):
-        if place == 'below':
-            # Left → right, then next row (natural reading order under the plot).
-            col = i % n_cols
-            row = i // n_cols
+
+    y = float(top)
+    for bi, (heading, section_items) in enumerate(cleaned):
+        if bi:
+            y += section_gap
+        section_items = list(section_items or [])
+        if heading is not None:
+            font.setBold(True)
+            painter.setFont(font)
+            painter.setPen(ink)
+            painter.drawText(
+                QRectF(x, y, total_w, row_h),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                str(heading or 'Legend'),
+            )
+            ly0 = y + head_h
         else:
-            col = i // rows_per_col
-            row = i % rows_per_col
-        if col >= n_cols:
-            continue
-        lx = x + col * col_w
-        ly = ly0 + row * row_h
-        name, color, shape = _unpack_legend_item(item)
-        cy = ly + row_h / 2.0
-        draw_legend_marker(painter, lx + r + 1.0, cy, r, shape, color)
-        painter.setPen(ink)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        label = name
-        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
-            label = metrics.elidedText(str(name), Qt.TextElideMode.ElideRight, int(text_w))
-        painter.drawText(
-            QRectF(lx + text_x0, ly, text_w, row_h),
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            label,
+            ly0 = y
+        font.setBold(False)
+        painter.setFont(font)
+        metrics = painter.fontMetrics()
+        n_sec = len(section_items)
+        sec_rows = (
+            max(1, int(math.ceil(n_sec / float(max(n_cols, 1)))))
+            if place == 'below' and n_sec
+            else n_sec
         )
+        for i, item in enumerate(section_items):
+            if place == 'below':
+                col = i % n_cols
+                row = i // n_cols
+            else:
+                col = 0
+                row = i
+                if rows_per_col > 0 and i >= rows_per_col * n_cols:
+                    # Side column overflow: keep stacking (plan already preferred below).
+                    pass
+            if col >= n_cols:
+                continue
+            lx = x + col * col_w
+            ly = ly0 + row * row_h
+            name, color, shape = _unpack_legend_item(item)
+            cy = ly + row_h / 2.0
+            draw_legend_marker(painter, lx + r + 1.0, cy, r, shape, color)
+            painter.setPen(ink)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            label = name
+            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                label = metrics.elidedText(
+                    str(name), Qt.TextElideMode.ElideRight, int(text_w),
+                )
+            painter.drawText(
+                QRectF(lx + text_x0, ly, text_w, row_h),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                label,
+            )
+        if place == 'below':
+            y = ly0 + sec_rows * row_h
+        else:
+            y = ly0 + n_sec * row_h
     return float(total_w)
 
 
@@ -824,6 +951,9 @@ class AxesGridOverlay(QWidget):
         self._profile_drag = None
         self._profile_drag_which = None
         self._profile_hit_px = 12.0
+        # True after a press that placed Profile A/B: skip Find on that release
+        # (dock clears _profile_click before mouseRelease).
+        self._suppress_point_click = False
         # Distance measure (two clicks in this pane's map CRS).
         self._measure_a = None
         self._measure_b = None
@@ -1178,11 +1308,16 @@ class AxesGridOverlay(QWidget):
             event.button() == Qt.MouseButton.LeftButton
             and getattr(self, '_profile_click', None) is not None
         ):
+            # Dock may clear _profile_click before release (e.g. after B);
+            # remember this gesture so Find does not fire on mouseRelease.
+            self._suppress_point_click = True
             cb = self._profile_click
             with suppress(AttributeError, RuntimeError, TypeError, ValueError):
                 cb(px, py)
             event.accept()
             return
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._suppress_point_click = False
         canvas = self.canvas
         if canvas is None or not hasattr(canvas, 'pan_start'):
             event.ignore()
@@ -1250,8 +1385,13 @@ class AxesGridOverlay(QWidget):
             with suppress(AttributeError, RuntimeError, TypeError, ValueError):
                 dragged = bool(canvas.pan_end())
         # Lite parity: click (no pan) on a point opens the Find fiche.
+        # Skip if this press already placed a Profile A/B point.
+        skip_find = bool(getattr(self, '_suppress_point_click', False))
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._suppress_point_click = False
         if (
             not dragged
+            and not skip_find
             and event.button() == Qt.MouseButton.LeftButton
             and getattr(self, '_measure_click', None) is None
             and getattr(self, '_profile_click', None) is None
@@ -1294,39 +1434,52 @@ class AxesGridOverlay(QWidget):
         return PAD_L, PAD_R, PAD_T, PAD_B
 
     def export_legend_width(self):
-        items, title = self._legend_entries()
-        if items or title:
+        if self._legend_blocks():
             return LEGEND_GAP + LEGEND_W
         return 0
 
-    def _legend_entries(self):
-        canvas = self.canvas
-        if canvas is None:
+    def _legend_dock(self):
+        """Workspace dock (Black switch, theme), if reachable."""
+        w = self.parent()
+        while w is not None:
+            if hasattr(w, '_refit_node_black') and hasattr(w, 'ui_theme'):
+                return w
+            if hasattr(w, '_find_dock'):
+                with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                    dock = w._find_dock()
+                    if dock is not None:
+                        return dock
+            w = w.parent() if hasattr(w, 'parent') else None
+        return None
+
+    def _legend_from_layer(self, layer, force_line=False):
+        """Categories as ``(label, color, shape)``; filter by class *values*."""
+        if layer is None:
             return [], ''
-        layers = canvas.layers() or []
-        if not layers:
-            return [], ''
-        layer = layers[0]
         renderer = layer.renderer()
         if renderer is None or not hasattr(renderer, 'categories'):
             return [], ''
-        # classAttribute is often a CASE WHEN expression — never use it as heading.
-        title = 'Legend'
-        cmap = {}
-        shapes = {}
-        order = []
+        heading = 'Legend'
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            gf = str(layer.customProperty('arsysplotqgis_group') or '').strip()
+            if gf:
+                heading = gf
+        rows = []  # (label, value_key, color, shape)
+        seen_labels = set()
         try:
             cats = renderer.categories()
         except Exception:
-            return [], title
+            return [], heading
         for cat in cats:
             label = (cat.label() or '').strip()
+            value_key = group_label(cat.value())
             if not label:
-                label = group_label(cat.value())
-            if label in cmap:
+                label = value_key
+            if label in seen_labels:
                 continue
+            seen_labels.add(label)
             color = QColor('#888888')
-            shape = DEFAULT_MARKER
+            shape = 'line' if force_line else DEFAULT_MARKER
             sym = cat.symbol()
             if sym is not None:
                 with suppress(AttributeError, RuntimeError, TypeError, ValueError):
@@ -1335,17 +1488,16 @@ class AxesGridOverlay(QWidget):
                         color = QColor(paint)
                     else:
                         color = QColor(sym.color())
-                with suppress(AttributeError, RuntimeError, TypeError, ValueError):
-                    shape = resolve_marker_shape(_symbol_marker_shape(sym))
-            cmap[label] = color
-            shapes[label] = shape
-            order.append(label)
-        # Prefer visible features when a real group field is known on the layer.
+                if not force_line:
+                    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                        shape = resolve_marker_shape(_symbol_marker_shape(sym))
+            rows.append((label, value_key, color, shape))
+        # Keep only classes that still have features (match on value, not label —
+        # remounting labels are names while the class field is id).
         field_name = ''
         with suppress(AttributeError, RuntimeError, TypeError, ValueError):
             field_name = str(layer.customProperty('arsysplotqgis_group') or '').strip()
         if not field_name and hasattr(renderer, 'classAttribute'):
-            # Fallback: plain field name only (not a CASE expression).
             raw = (renderer.classAttribute() or '').strip()
             if raw and 'CASE' not in raw.upper() and '"' not in raw:
                 field_name = raw
@@ -1357,8 +1509,80 @@ class AxesGridOverlay(QWidget):
                 except Exception:
                     present = None
                 if present is not None:
-                    order = [k for k in order if k in present]
-        return [(key, cmap[key], shapes[key]) for key in order], title
+                    rows = [r for r in rows if r[1] in present]
+        items = [(lab, col, shp) for lab, _vk, col, shp in rows]
+        return items, heading
+
+    def _legend_blocks(self, for_paper=False):
+        """Legend sections for the canvas: Group (points) and/or Refits.
+
+        When Refits → **Black** is on, remountings share one ink and cannot be
+        told apart: the Refits block collapses to a single line + ``Refit``.
+        Paper export always uses black ink for that swatch.
+        """
+        canvas = self.canvas
+        if canvas is None:
+            return []
+        layers = [lyr for lyr in (canvas.layers() or []) if lyr is not None]
+        if not layers:
+            return []
+        point_lyr = None
+        refit_lyr = None
+        for lyr in layers:
+            kind = str(lyr.customProperty('arsysplotqgis') or '')
+            if kind in ('source', 'section', 'size', 'size-section') and point_lyr is None:
+                point_lyr = lyr
+            elif kind in ('refits', 'refits-section') and refit_lyr is None:
+                refit_lyr = lyr
+        if point_lyr is None:
+            for lyr in layers:
+                kind = str(lyr.customProperty('arsysplotqgis') or '')
+                if kind.startswith('refits') or kind.startswith('density'):
+                    continue
+                rend = lyr.renderer() if hasattr(lyr, 'renderer') else None
+                if rend is not None and hasattr(rend, 'categories'):
+                    point_lyr = lyr
+                    break
+        blocks = []
+        if point_lyr is not None:
+            items, heading = self._legend_from_layer(point_lyr, force_line=False)
+            if items:
+                blocks.append((heading or 'Group', items))
+        if refit_lyr is not None and refit_lyr.featureCount() > 0:
+            dock = self._legend_dock()
+            black_on = False
+            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                black_on = bool(dock._refit_node_black()) if dock else False
+            if black_on:
+                # Screen: white on Dark chrome; paper: always black.
+                if for_paper:
+                    ink = QColor(PAPER_INK)
+                else:
+                    dark = True
+                    with suppress(
+                        AttributeError, RuntimeError, TypeError, ValueError
+                    ):
+                        dark = str(getattr(dock, 'ui_theme', 'dark') or '') == 'dark'
+                    ink = QColor('#ffffff' if dark else PAPER_INK.name())
+                # No section title: one swatch row "━ Refit".
+                blocks.append((None, [('Refit', ink, 'line')]))
+            else:
+                items, _h = self._legend_from_layer(refit_lyr, force_line=True)
+                if items:
+                    blocks.append(('Refits', items))
+        return blocks
+
+    def _legend_entries(self):
+        """Legacy single-block view (first section, or flattened titles)."""
+        blocks = self._legend_blocks()
+        if not blocks:
+            return [], ''
+        if len(blocks) == 1:
+            return list(blocks[0][1]), blocks[0][0]
+        items = []
+        for _h, its in blocks:
+            items.extend(its)
+        return items, 'Legend'
 
     def paintEvent(self, _event):
         try:
@@ -1864,37 +2088,66 @@ class AxesGridOverlay(QWidget):
         self._paint_legend(p, plot_right, top, bottom, ink, heading)
 
     def _paint_legend(self, p, plot_right, top, bottom, ink, heading_color):
-        items, field = self._legend_entries()
-        if not items and not field:
+        blocks = self._legend_blocks()
+        if not blocks:
             return
         lx = plot_right + LEGEND_GAP
-        ly = top
+        ly = float(top)
         max_w = LEGEND_W - 2
         font = QFont()
         font.setPixelSize(7)
-        font.setBold(True)
-        p.setFont(font)
-        p.setPen(heading_color)
-        heading = field or 'Legend'
-        metrics = p.fontMetrics()
-        p.drawText(
-            QRectF(lx, ly, max_w, 10),
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            metrics.elidedText(heading, Qt.TextElideMode.ElideRight, max_w),
-        )
-        ly += 12
-        font.setBold(False)
-        p.setFont(font)
-        metrics = p.fontMetrics()
         row_h = 10
+        head_h = 12
+        section_gap = 6
+        # Flatten with section headings; trim to available height.
+        slots = []
+        for bi, (heading, items) in enumerate(blocks):
+            if bi:
+                slots.append(('gap', None))
+            if heading is not None:
+                slots.append(('head', heading or 'Legend'))
+            for item in items:
+                slots.append(('item', item))
         room = max(1, int((bottom - ly) / row_h))
-        shown = items[:room]
-        extra = len(items) - len(shown)
-        if extra > 0 and shown:
-            shown = shown[:-1]
-            extra = len(items) - len(shown)
-        for item in shown:
-            name, color, shape = _unpack_legend_item(item)
+        # Count visual rows (gap ≈ half row).
+        shown = []
+        used = 0
+        for kind, payload in slots:
+            cost = 0.5 if kind == 'gap' else 1.0
+            if used + cost > room and shown:
+                break
+            shown.append((kind, payload))
+            used += cost
+        omitted = 0
+        if len(shown) < len(slots):
+            omitted = sum(1 for k, _ in slots[len(shown):] if k == 'item')
+            # Keep a '+N more' row if we dropped items.
+            while shown and shown[-1][0] != 'item' and omitted:
+                kind, _payload = shown.pop()
+                if kind == 'item':
+                    omitted += 1
+        metrics = p.fontMetrics()
+        for kind, payload in shown:
+            if kind == 'gap':
+                ly += section_gap
+                continue
+            if kind == 'head':
+                font.setBold(True)
+                p.setFont(font)
+                p.setPen(heading_color)
+                p.drawText(
+                    QRectF(lx, ly, max_w, head_h - 2),
+                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                    metrics.elidedText(
+                        str(payload), Qt.TextElideMode.ElideRight, max_w,
+                    ),
+                )
+                ly += head_h
+                font.setBold(False)
+                p.setFont(font)
+                metrics = p.fontMetrics()
+                continue
+            name, color, shape = _unpack_legend_item(payload)
             cy = ly + row_h / 2.0
             draw_legend_marker(p, lx + 4.0, cy, 3.0, shape, color)
             p.setPen(ink)
@@ -1905,10 +2158,10 @@ class AxesGridOverlay(QWidget):
                 metrics.elidedText(name, Qt.TextElideMode.ElideRight, max_w - 10),
             )
             ly += row_h
-        if extra > 0:
+        if omitted > 0:
             p.setPen(heading_color)
             p.drawText(
                 QRectF(lx, ly, max_w, row_h),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                '+%d more' % extra,
+                '+%d more' % omitted,
             )

@@ -21,6 +21,7 @@ from qgis.PyQt.QtGui import (
     QPen,
     QPolygonF,
     QVector3D,
+    QVector4D,
 )
 from qgis.PyQt.QtWidgets import (
     QButtonGroup,
@@ -55,7 +56,9 @@ from .layers import (
     DEFAULT_MARKER,
     EMPTY_LABEL,
     VECTOR_LEN_CM_DEFAULT,
+    _lift_endpoints,
     _symbol_marker_shape,
+    _vector_contrast_color,
     arrow_mm_from_slider,
     arrow_px_from_mm,
     arrow_slider_from_mm,
@@ -63,8 +66,127 @@ from .layers import (
     html_tooltip,
     resolve_marker_shape,
     set_tooltip_chrome,
+    size_box_corners_world,
+    size_vector_top_offset,
     vector_draw_endpoints,
 )
+
+# Corner indices for Size boxes (order from layers.size_box_corners_world).
+_SIZE_FACES = (
+    (0, 2, 6, 4),  # base
+    (1, 5, 7, 3),  # top
+    (0, 1, 3, 2),
+    (4, 6, 7, 5),
+    (0, 4, 5, 1),
+    (2, 3, 7, 6),
+)
+_SIZE_EDGES = (
+    (0, 2), (2, 6), (6, 4), (4, 0),
+    (1, 3), (3, 7), (7, 5), (5, 1),
+    (0, 1), (2, 3), (4, 5), (6, 7),
+)
+# Screen-space LOD: only collapse when the box is effectively invisible.
+_SIZE_LOD_MIN_PX = 2.0
+
+# Homogeneous near-plane margin (OpenGL clip: visible when z + w >= 0).
+# Keeps w away from 0 so perspective divide cannot create fuga streaks.
+_CLIP_NEAR_EPS = 1e-4
+
+
+def _map_clip(mvp, v3):
+    """World/local ``QVector3D`` → clip-space ``QVector4D`` (no divide)."""
+    return mvp.map(QVector4D(float(v3.x()), float(v3.y()), float(v3.z()), 1.0))
+
+
+def _clip_depth(c):
+    """``z + w``; ≥ 0 is on/in front of the near plane."""
+    return float(c.z()) + float(c.w())
+
+
+def _lerp4(a, b, t):
+    return QVector4D(
+        a.x() + t * (b.x() - a.x()),
+        a.y() + t * (b.y() - a.y()),
+        a.z() + t * (b.z() - a.z()),
+        a.w() + t * (b.w() - a.w()),
+    )
+
+
+def _ndc_from_clip(c):
+    w = float(c.w())
+    if abs(w) < 1e-12:
+        return None
+    inv = 1.0 / w
+    return QVector3D(c.x() * inv, c.y() * inv, c.z() * inv)
+
+
+def _clip_line_near(a, b, eps=_CLIP_NEAR_EPS):
+    """Clip a homogeneous segment to the near plane. ``None`` if fully behind."""
+    da = _clip_depth(a)
+    db = _clip_depth(b)
+    if da < eps and db < eps:
+        return None
+    if da >= eps and db >= eps:
+        return a, b
+    denom = da - db
+    t = (da - eps) / denom if abs(denom) > 1e-15 else 0.0
+    t = max(0.0, min(1.0, t))
+    hit = _lerp4(a, b, t)
+    if da < eps:
+        return hit, b
+    return a, hit
+
+
+def _clip_poly_near(pts, eps=_CLIP_NEAR_EPS):
+    """Sutherland–Hodgman clip of a clip-space polygon against the near plane."""
+    if not pts:
+        return []
+    out = []
+    prev = pts[-1]
+    prev_in = _clip_depth(prev) >= eps
+    for cur in pts:
+        cur_in = _clip_depth(cur) >= eps
+        if cur_in:
+            if not prev_in:
+                da = _clip_depth(prev)
+                db = _clip_depth(cur)
+                denom = da - db
+                t = (da - eps) / denom if abs(denom) > 1e-15 else 0.0
+                out.append(_lerp4(prev, cur, max(0.0, min(1.0, t))))
+            out.append(cur)
+        elif prev_in:
+            da = _clip_depth(prev)
+            db = _clip_depth(cur)
+            denom = da - db
+            t = (da - eps) / denom if abs(denom) > 1e-15 else 0.0
+            out.append(_lerp4(prev, cur, max(0.0, min(1.0, t))))
+        prev = cur
+        prev_in = cur_in
+    return out
+
+
+def _screen_from_clip(c, to_screen):
+    """Clip → NDC → screen pixels; ``None`` if degenerate."""
+    ndc = _ndc_from_clip(c)
+    if ndc is None:
+        return None
+    return to_screen(ndc)
+
+
+def _project_line_near(mvp, a3, b3, to_screen):
+    """Map a world/local segment, clip at near, return ``(depth, ax,ay,bx,by)``."""
+    clipped = _clip_line_near(_map_clip(mvp, a3), _map_clip(mvp, b3))
+    if clipped is None:
+        return None
+    ca, cb = clipped
+    sa = _screen_from_clip(ca, to_screen)
+    sb = _screen_from_clip(cb, to_screen)
+    if sa is None or sb is None:
+        return None
+    na = _ndc_from_clip(ca)
+    nb = _ndc_from_clip(cb)
+    depth = 0.5 * (na.z() + nb.z()) if na is not None and nb is not None else 0.0
+    return depth, sa[0], sa[1], sb[0], sb[1]
 
 
 SIZE_SLIDER_MAX = 100
@@ -215,11 +337,16 @@ def _shape_lookup(layer):
     return shapes
 
 
-def _collect_points(layer, group_field=None, vector_fixed=False, vector_len_cm=VECTOR_LEN_CM_DEFAULT):
+def _collect_points(
+    layer, group_field=None, vector_fixed=False,
+    vector_len_cm=VECTOR_LEN_CM_DEFAULT, size_fields=None, size_on_top=False,
+):
     lookup = _color_lookup(layer)
     xs, ys, zs, cols, groups = [], [], [], [], []
     segs = []
+    boxes = []
     extra = 0
+    lift = bool(size_on_top and size_fields)
     for feat in layer.getFeatures():
         xyz = _feature_xyz(feat)
         g = _group_value(feat, group_field)
@@ -235,12 +362,20 @@ def _collect_points(layer, group_field=None, vector_fixed=False, vector_len_cm=V
             zs.append(z)
             cols.append(color)
             groups.append(g)
+        if size_fields:
+            corners = size_box_corners_world(feat, size_fields)
+            if corners is not None and len(corners) == 8:
+                boxes.append((corners, color, g))
         ends = vector_draw_endpoints(
             feat, fixed=vector_fixed, fixed_cm=vector_len_cm,
         )
         if ends is not None:
+            if lift:
+                ends = _lift_endpoints(
+                    ends, size_vector_top_offset(feat, size_fields),
+                )
             segs.append((ends[0], ends[1], color, g))
-    return xs, ys, zs, cols, groups, lookup, segs
+    return xs, ys, zs, cols, groups, lookup, segs, boxes
 
 
 class CloudWidget(QWidget):
@@ -270,6 +405,13 @@ class CloudWidget(QWidget):
         self._seg_b = []
         self._seg_cols = []
         self._seg_groups = []
+        # Remountings (independent of Group chips / Draw mode).
+        self._refit_a = []
+        self._refit_b = []
+        self._refit_cols = []
+        self._refit_tip = []  # True → Direction arrow at segment end
+        self._refit_nodes = []  # QVector3D centres
+        self._refit_node_cols = []
         self._draw_points = True
         self._draw_vectors = True
         self._show_axes = True
@@ -283,6 +425,18 @@ class CloudWidget(QWidget):
         self._z_floor = 0.0
         self._arrow = arrow_px_from_mm(ARROW_MM_DEFAULT)
         self._last_compass_m = 1.0
+        # General → Point → Size boxes (real-world metres).
+        self._size_on = False
+        self._size_transparent = False
+        self._size_corners = []  # list of 8× QVector3D
+        self._size_cols = []
+        self._size_groups = []
+        # Cached brushes / pens keyed by box index (rebuilt with the cloud).
+        self._size_fill_opaque = []
+        self._size_fill_trans = []
+        self._size_edge_opaque = []
+        self._size_edge_trans = []
+        self._size_dot_brush = []
 
     def set_screen_bg(self, color):
         self._screen_bg = QColor(color)
@@ -305,9 +459,64 @@ class CloudWidget(QWidget):
         self._draw_vectors = mode in ('vectors', 'both')
         self.update()
 
-    def set_cloud(self, xs, ys, zs, cols, groups, keep_camera=False, segs=None):
+    def set_size_mode(self, on, transparent=False):
+        """Follow General → Point → Size / Transparent for real-size boxes."""
+        self._size_on = bool(on)
+        self._size_transparent = bool(transparent)
+        self.update()
+
+    def _rebuild_size_style_cache(self):
+        """Pre-build Size brushes/pens once per cloud (not every paint)."""
+        fills_o, fills_t, edges_o, edges_t, dots = [], [], [], [], []
+        for col in self._size_cols:
+            base = QColor(col)
+            if not base.isValid():
+                base = QColor('#888888')
+            fo = QColor(base)
+            fo.setAlpha(255)
+            ft = QColor(base)
+            ft.setAlpha(150)
+            eo = QColor(base)
+            eo.setAlpha(255)
+            et = QColor(base)
+            et.setAlpha(230)
+            fills_o.append(QBrush(fo))
+            fills_t.append(QBrush(ft))
+            edges_o.append(eo)
+            edges_t.append(et)
+            dots.append(QBrush(fo))
+        self._size_fill_opaque = fills_o
+        self._size_fill_trans = fills_t
+        self._size_edge_opaque = edges_o
+        self._size_edge_trans = edges_t
+        self._size_dot_brush = dots
+
+    def set_cloud(self, xs, ys, zs, cols, groups, keep_camera=False, segs=None,
+                  refits=None, size_boxes=None):
+        """Load points / vectors / remountings / Size boxes.
+
+        ``refits``: list of ``{points:[(x,y,z),…], color, direction, nodes}``.
+        Drawn whenever provided (Refits → On); not filtered by Group chips.
+        ``size_boxes``: list of ``(corners8, color, group)`` in world metres.
+        """
         segs = segs or []
-        if not xs and not segs:
+        refits = refits or []
+        size_boxes = size_boxes or []
+
+        def _refit_pts(chains):
+            pts = []
+            for chain in chains:
+                for pt in chain.get('points') or []:
+                    try:
+                        pts.append(
+                            (float(pt[0]), float(pt[1]), float(pt[2]))
+                        )
+                    except (TypeError, ValueError, IndexError):
+                        continue
+            return pts
+
+        rpts = _refit_pts(refits)
+        if not xs and not segs and not rpts and not size_boxes:
             self._wx = []
             self._wy = []
             self._wz = []
@@ -317,6 +526,16 @@ class CloudWidget(QWidget):
             self._seg_b = []
             self._seg_cols = []
             self._seg_groups = []
+            self._refit_a = []
+            self._refit_b = []
+            self._refit_cols = []
+            self._refit_tip = []
+            self._refit_nodes = []
+            self._refit_node_cols = []
+            self._size_corners = []
+            self._size_cols = []
+            self._size_groups = []
+            self._rebuild_size_style_cache()
             self._box_min = None
             self._box_max = None
             self.update()
@@ -325,6 +544,11 @@ class CloudWidget(QWidget):
         for a, b, _c, _g in segs:
             z_src.append(a[2])
             z_src.append(b[2])
+        for pt in rpts:
+            z_src.append(pt[2])
+        for corners, _c, _g in size_boxes:
+            for pt in corners:
+                z_src.append(pt[2])
         z_floor = min(z_src) if z_src else 0.0
         wx = list(xs)
         wy = [z - z_floor for z in zs]
@@ -334,6 +558,15 @@ class CloudWidget(QWidget):
         all_z = list(wz)
         for a, b, _c, _g in segs:
             for pt in (a, b):
+                all_x.append(pt[0])
+                all_y.append(pt[2] - z_floor)
+                all_z.append(-pt[1])
+        for pt in rpts:
+            all_x.append(pt[0])
+            all_y.append(pt[2] - z_floor)
+            all_z.append(-pt[1])
+        for corners, _c, _g in size_boxes:
+            for pt in corners:
                 all_x.append(pt[0])
                 all_y.append(pt[2] - z_floor)
                 all_z.append(-pt[1])
@@ -354,24 +587,77 @@ class CloudWidget(QWidget):
         self._active = set(groups)
         for _a, _b, _c, g in segs:
             self._active.add(g)
+        for _corners, _c, g in size_boxes:
+            self._active.add(g)
+
+        def _to_local(pt):
+            """Map site (x,y,z) into the same centred frame as the point cloud."""
+            return QVector3D(
+                float(pt[0]) - cx,
+                float(pt[2]) - z_floor - cy,
+                -float(pt[1]) - cz,
+            )
+
         self._seg_a = []
         self._seg_b = []
         self._seg_cols = []
         self._seg_groups = []
         for a, b, color, g in segs:
-            va = QVector3D(a[0] - cx, a[2] - z_floor, -a[1] - cz)
-            vb = QVector3D(b[0] - cx, b[2] - z_floor, -b[1] - cz)
-            self._seg_a.append(va)
-            self._seg_b.append(vb)
+            self._seg_a.append(_to_local(a))
+            self._seg_b.append(_to_local(b))
             self._seg_cols.append(color)
             self._seg_groups.append(g)
+        self._refit_a = []
+        self._refit_b = []
+        self._refit_cols = []
+        self._refit_tip = []
+        self._refit_nodes = []
+        self._refit_node_cols = []
+        for chain in refits:
+            pts = []
+            for pt in chain.get('points') or []:
+                try:
+                    pts.append((float(pt[0]), float(pt[1]), float(pt[2])))
+                except (TypeError, ValueError, IndexError):
+                    continue
+            if len(pts) < 2:
+                continue
+            color = QColor(chain.get('color') or QColor('#888888'))
+            direction = bool(chain.get('direction'))
+            nodes = bool(chain.get('nodes'))
+            for i in range(len(pts) - 1):
+                self._refit_a.append(_to_local(pts[i]))
+                self._refit_b.append(_to_local(pts[i + 1]))
+                self._refit_cols.append(color)
+                self._refit_tip.append(direction and i == len(pts) - 2)
+            if nodes:
+                for pt in pts:
+                    self._refit_nodes.append(_to_local(pt))
+                    self._refit_node_cols.append(color)
+        self._size_corners = []
+        self._size_cols = []
+        self._size_groups = []
+        for corners, color, g in size_boxes:
+            self._size_corners.append([_to_local(pt) for pt in corners])
+            self._size_cols.append(QColor(color))
+            self._size_groups.append(g)
+        self._rebuild_size_style_cache()
         bx0 = list(self._wx)
         by0 = list(self._wy)
         bz0 = list(self._wz)
-        for vec in self._seg_a + self._seg_b:
+        for vec in self._seg_a + self._seg_b + self._refit_a + self._refit_b:
             bx0.append(vec.x())
             by0.append(vec.y())
             bz0.append(vec.z())
+        for vec in self._refit_nodes:
+            bx0.append(vec.x())
+            by0.append(vec.y())
+            bz0.append(vec.z())
+        for corners in self._size_corners:
+            for vec in corners:
+                bx0.append(vec.x())
+                by0.append(vec.y())
+                bz0.append(vec.z())
         if bx0:
             self._box_min = QVector3D(min(bx0), min(by0), min(bz0))
             self._box_max = QVector3D(max(bx0), max(by0), max(bz0))
@@ -382,10 +668,18 @@ class CloudWidget(QWidget):
             hx = max(hx, abs(self._wx[i]))
             hy = max(hy, abs(self._wy[i]))
             hz = max(hz, abs(self._wz[i]))
-        for vec in self._seg_a + self._seg_b:
+        for vec in (
+            self._seg_a + self._seg_b + self._refit_a + self._refit_b
+            + self._refit_nodes
+        ):
             hx = max(hx, abs(vec.x()))
             hy = max(hy, abs(vec.y()))
             hz = max(hz, abs(vec.z()))
+        for corners in self._size_corners:
+            for vec in corners:
+                hx = max(hx, abs(vec.x()))
+                hy = max(hy, abs(vec.y()))
+                hz = max(hz, abs(vec.z()))
         self._radius_world = max(hx, hy, hz, 0.2)
         self._sort_cache = None
         if keep_camera:
@@ -612,7 +906,10 @@ class CloudWidget(QWidget):
         p.fillRect(0, 0, w, h, bg)
         n = len(self._wx)
         nseg = len(self._seg_a)
-        if not n and not nseg:
+        nref = len(self._refit_a)
+        nrefn = len(self._refit_nodes)
+        nsize = len(self._size_corners) if self._size_on else 0
+        if not n and not nseg and not nref and not nrefn and not nsize:
             p.setPen(QColor('#444') if paper else QColor('#bbb'))
             p.drawText(0, 0, w, h, Qt.AlignmentFlag.AlignCenter, 'No points')
             return
@@ -629,42 +926,81 @@ class CloudWidget(QWidget):
                 oy0 + (1.0 - v.y()) * 0.5 * vh,
             )
 
+        if paper or self._drag is None:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+
         items = []
         active = self._active
-        if self._draw_points:
+        size_replace = bool(
+            self._size_on and self._size_corners and self._draw_points
+        )
+        # Size boxes: dedicated pass (centroid sort + LOD). Under vectors.
+        if size_replace:
+            self._paint_size_boxes(
+                p, mvp, to_screen, paper, scale, active,
+            )
+        elif self._draw_points:
             for i in range(n):
                 if self._groups[i] not in active:
                     continue
-                v = mvp.map(QVector3D(self._wx[i], self._wy[i], self._wz[i]))
-                if v.z() < -1.2 or v.z() > 1.2:
+                clip = _map_clip(
+                    mvp,
+                    QVector3D(self._wx[i], self._wy[i], self._wz[i]),
+                )
+                if _clip_depth(clip) < _CLIP_NEAR_EPS:
                     continue
-                sx, sy = to_screen(v)
-                items.append((v.z(), 1, sx, sy, i))
+                ndc = _ndc_from_clip(clip)
+                if ndc is None or ndc.z() > 1.2:
+                    continue
+                sx, sy = to_screen(ndc)
+                items.append((ndc.z(), 1, sx, sy, i))
         if self._draw_vectors:
             for i in range(nseg):
                 if self._seg_groups[i] not in active:
                     continue
-                va = mvp.map(self._seg_a[i])
-                vb = mvp.map(self._seg_b[i])
-                a_out = va.z() < -1.2 or va.z() > 1.2
-                b_out = vb.z() < -1.2 or vb.z() > 1.2
-                if a_out and b_out:
+                proj = _project_line_near(
+                    mvp, self._seg_a[i], self._seg_b[i], to_screen,
+                )
+                if proj is None:
                     continue
-                ax, ay = to_screen(va)
-                bx, by = to_screen(vb)
-                items.append((0.5 * (va.z() + vb.z()), 0, ax, ay, bx, by, i))
-        items.sort(key=lambda t: t[0], reverse=True)
+                depth, ax, ay, bx, by = proj
+                items.append((depth, 0, ax, ay, bx, by, i))
+        # Remountings: always when present (Refits → On); ignore Group filter.
+        for i in range(nref):
+            proj = _project_line_near(
+                mvp, self._refit_a[i], self._refit_b[i], to_screen,
+            )
+            if proj is None:
+                continue
+            depth, ax, ay, bx, by = proj
+            items.append((depth, 2, ax, ay, bx, by, i))
+        for i in range(nrefn):
+            clip = _map_clip(mvp, self._refit_nodes[i])
+            if _clip_depth(clip) < _CLIP_NEAR_EPS:
+                continue
+            ndc = _ndc_from_clip(clip)
+            if ndc is None or ndc.z() > 1.2:
+                continue
+            sx, sy = to_screen(ndc)
+            items.append((ndc.z(), 3, sx, sy, i))
+        # Far → near; vectors above Size boxes (Size already painted).
+        items.sort(key=lambda t: (-t[0], 0 if t[1] != 0 else 1))
         r = max(0.8, self._radius * scale)
         line_w = max(1.0, self._radius * 0.45) * scale
-        if paper or self._drag is None:
-            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        refit_w = max(1.2, self._radius * 0.55) * scale
+        node_r = max(1.0, self._radius * 0.7) * scale
         rim = QColor(28, 25, 22, 170) if paper else None
         rim_w = max(0.6, r * 0.16) if paper else 0.0
+        on_opaque_box = bool(size_replace and not self._size_transparent)
         for item in items:
-            if item[1] == 0:
+            kind = item[1]
+            if kind == 0:
                 _z, _k, ax, ay, bx, by, i = item
-                col = self._seg_cols[i]
+                base = QColor(self._seg_cols[i])
+                col = (
+                    _vector_contrast_color(base) if on_opaque_box else base
+                )
                 p.setPen(QPen(
                     col, line_w, Qt.PenStyle.SolidLine,
                     Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin,
@@ -672,9 +1008,13 @@ class CloudWidget(QWidget):
                 p.drawLine(QPointF(ax, ay), QPointF(bx, by))
                 head = _arrow_head_polygon(ax, ay, bx, by, self._arrow * scale)
                 if head is not None:
-                    if rim is not None:
+                    head_rim = (
+                        QColor(17, 17, 17, 210) if on_opaque_box else rim
+                    )
+                    if head_rim is not None:
                         p.setPen(QPen(
-                            rim, max(0.5, rim_w * 0.7),
+                            head_rim,
+                            max(0.5, (rim_w * 0.7) if rim else 0.9),
                             Qt.PenStyle.SolidLine,
                             Qt.PenCapStyle.RoundCap,
                             Qt.PenJoinStyle.RoundJoin,
@@ -683,6 +1023,42 @@ class CloudWidget(QWidget):
                         p.setPen(Qt.PenStyle.NoPen)
                     p.setBrush(QBrush(col))
                     p.drawPolygon(head)
+            elif kind == 2:
+                _z, _k, ax, ay, bx, by, i = item
+                col = self._refit_cols[i]
+                p.setPen(QPen(
+                    col, refit_w, Qt.PenStyle.SolidLine,
+                    Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin,
+                ))
+                p.drawLine(QPointF(ax, ay), QPointF(bx, by))
+                if self._refit_tip[i]:
+                    head = _arrow_head_polygon(
+                        ax, ay, bx, by, self._arrow * scale
+                    )
+                    if head is not None:
+                        if rim is not None:
+                            p.setPen(QPen(
+                                rim, max(0.5, rim_w * 0.7),
+                                Qt.PenStyle.SolidLine,
+                                Qt.PenCapStyle.RoundCap,
+                                Qt.PenJoinStyle.RoundJoin,
+                            ))
+                        else:
+                            p.setPen(Qt.PenStyle.NoPen)
+                        p.setBrush(QBrush(col))
+                        p.drawPolygon(head)
+            elif kind == 3:
+                _z, _k, sx, sy, i = item
+                col = self._refit_node_cols[i]
+                if rim is not None:
+                    p.setPen(QPen(
+                        rim, rim_w, Qt.PenStyle.SolidLine,
+                        Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin,
+                    ))
+                else:
+                    p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QBrush(col))
+                p.drawEllipse(QPointF(sx, sy), node_r, node_r)
             else:
                 _z, _k, sx, sy, i = item
                 col = self._cols[i]
@@ -710,6 +1086,124 @@ class CloudWidget(QWidget):
                 p, mvp, to_screen, ox, oy, axis_len, pen_w,
                 labels=False, scale=scale,
             )
+
+    def _paint_size_boxes(self, p, mvp, to_screen, paper, scale, active):
+        """Draw real-size boxes under vectors/points.
+
+        Keeps every Size object readable as a **volume** (never collapses to a
+        point cloud while Size is On). Speed comes from:
+        - one depth key per box (centroid), cached brushes/pens
+        - no AA while orbiting/panning
+        - while dragging: front faces only (opaque) or wireframe (transparent)
+          — still the true 8-corner box, just cheaper than full fill+edges
+        - idle / paper: back-face cull + fill + edges
+        """
+        nbox = len(self._size_corners)
+        if not nbox:
+            return
+        transparent = bool(self._size_transparent)
+        dragging = (not paper) and (self._drag is not None)
+        # Prefer cached styles; rebuild if a stale cloud somehow skipped it.
+        if len(self._size_fill_opaque) != nbox:
+            self._rebuild_size_style_cache()
+        fills = self._size_fill_trans if transparent else self._size_fill_opaque
+        edge_cols = (
+            self._size_edge_trans if transparent else self._size_edge_opaque
+        )
+        line_w = max(1.0, self._radius * 0.45) * scale
+        edge_w = max(0.8, line_w * 0.85)
+        # Slightly thicker wire while moving so volumes stay clear without AA.
+        drag_edge_w = max(edge_w, 1.15 * scale)
+
+        order = []
+        for i, corners in enumerate(self._size_corners):
+            if self._size_groups[i] not in active:
+                continue
+            clips = [_map_clip(mvp, c) for c in corners]
+            # Fully behind the near plane → skip (avoids fuga streaks).
+            if all(_clip_depth(c) < _CLIP_NEAR_EPS for c in clips):
+                continue
+            depth_acc = 0.0
+            depth_n = 0
+            for c in clips:
+                if _clip_depth(c) < _CLIP_NEAR_EPS:
+                    continue
+                ndc = _ndc_from_clip(c)
+                if ndc is None:
+                    continue
+                depth_acc += ndc.z()
+                depth_n += 1
+            depth = depth_acc / depth_n if depth_n else 0.0
+            order.append((depth, i, clips))
+        order.sort(key=lambda t: t[0], reverse=True)  # far → near
+
+        pen = QPen(
+            QColor('#888'), edge_w, Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin,
+        )
+        no_pen = Qt.PenStyle.NoPen
+
+        def _draw_clipped_edges(i, clips, width):
+            pen.setColor(edge_cols[i])
+            pen.setWidthF(width)
+            p.setPen(pen)
+            for a_i, b_i in _SIZE_EDGES:
+                clipped = _clip_line_near(clips[a_i], clips[b_i])
+                if clipped is None:
+                    continue
+                sa = _screen_from_clip(clipped[0], to_screen)
+                sb = _screen_from_clip(clipped[1], to_screen)
+                if sa is None or sb is None:
+                    continue
+                p.drawLine(QPointF(sa[0], sa[1]), QPointF(sb[0], sb[1]))
+
+        def _front_faces(i, clips, with_edges):
+            p.setBrush(fills[i])
+            p.setPen(no_pen)
+            span_pts = []
+            for face in _SIZE_FACES:
+                poly_c = _clip_poly_near([clips[j] for j in face])
+                if len(poly_c) < 3:
+                    continue
+                screen = []
+                for c in poly_c:
+                    s = _screen_from_clip(c, to_screen)
+                    if s is None:
+                        screen = []
+                        break
+                    screen.append(s)
+                if len(screen) < 3:
+                    continue
+                # Screen-space back-face cull (Y grows downward).
+                ax, ay = screen[0]
+                cross = (screen[1][0] - ax) * (screen[2][1] - ay) - (
+                    screen[1][1] - ay
+                ) * (screen[2][0] - ax)
+                if (not transparent) and cross > 0.0:
+                    continue
+                p.drawPolygon(QPolygonF([
+                    QPointF(sx, sy) for sx, sy in screen
+                ]))
+                span_pts.extend(screen)
+            if with_edges:
+                _draw_clipped_edges(i, clips, edge_w)
+            return span_pts
+
+        for _depth, i, clips in order:
+            if dragging:
+                if transparent:
+                    _draw_clipped_edges(i, clips, drag_edge_w)
+                else:
+                    _front_faces(i, clips, with_edges=False)
+                continue
+            span_pts = _front_faces(i, clips, with_edges=True)
+            # Sub-pixel leftover: ensure a wire remains if fills vanished.
+            if (not paper) and span_pts:
+                xs = [pt[0] for pt in span_pts]
+                ys = [pt[1] for pt in span_pts]
+                span = max(max(xs) - min(xs), max(ys) - min(ys))
+                if span < _SIZE_LOD_MIN_PX:
+                    _draw_clipped_edges(i, clips, max(1.0, drag_edge_w))
 
     def _paint_data_box(self, p, mvp, to_screen, paper, scale):
         """Wire AABB in XYZ colours; optional side lengths + metre ticks."""
@@ -744,14 +1238,12 @@ class CloudWidget(QWidget):
                     Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin,
                 ))
                 for ia, ib in edges:
-                    va = mvp.map(corners[ia])
-                    vb = mvp.map(corners[ib])
-                    if (va.z() < -1.2 or va.z() > 1.2) and (
-                        vb.z() < -1.2 or vb.z() > 1.2
-                    ):
+                    proj = _project_line_near(
+                        mvp, corners[ia], corners[ib], to_screen,
+                    )
+                    if proj is None:
                         continue
-                    ax, ay = to_screen(va)
-                    bx, by = to_screen(vb)
+                    _d, ax, ay, bx, by = proj
                     p.drawLine(QPointF(ax, ay), QPointF(bx, by))
 
         if not (self._show_bbox and self._show_bbox_labels):
@@ -764,9 +1256,14 @@ class CloudWidget(QWidget):
         # Prefer the corner closest to the camera for three readable edges.
         best_i, best_z = 0, 1e9
         for i, c in enumerate(corners):
-            v = mvp.map(c)
-            if v.z() < best_z:
-                best_z = v.z()
+            clip = _map_clip(mvp, c)
+            if _clip_depth(clip) < _CLIP_NEAR_EPS:
+                continue
+            ndc = _ndc_from_clip(clip)
+            if ndc is None:
+                continue
+            if ndc.z() < best_z:
+                best_z = ndc.z()
                 best_i = i
         cx = best_i & 1
         cy = (best_i >> 1) & 1
@@ -794,10 +1291,14 @@ class CloudWidget(QWidget):
                 'Y length %s m' % _fmt_metre(len_y),
             ),
         )
-        mid_box = mvp.map(QVector3D(
+        mid_clip = _map_clip(mvp, QVector3D(
             0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.5 * (z0 + z1),
         ))
-        cx_s, cy_s = to_screen(mid_box)
+        mid_screen = _screen_from_clip(mid_clip, to_screen)
+        if mid_screen is None:
+            # Fall back to pan centre if the box mid is behind the camera.
+            mid_screen = to_screen(QVector3D(0.0, 0.0, 0.0))
+        cx_s, cy_s = mid_screen
         font = QFont()
         font.setBold(True)
         font.setPixelSize(max(9, int(round((10 if paper else 11) * scale))))
@@ -805,12 +1306,10 @@ class CloudWidget(QWidget):
         tick_pen_w = max(0.9, (1.2 if paper else 1.0) * scale)
         tick_len = max(5.0, 7.0 * scale)
         for a, b, col, edge_len, text in label_edges:
-            va = mvp.map(a)
-            vb = mvp.map(b)
-            if (va.z() < -1.2 or va.z() > 1.2) and (vb.z() < -1.2 or vb.z() > 1.2):
+            proj = _project_line_near(mvp, a, b, to_screen)
+            if proj is None:
                 continue
-            ax, ay = to_screen(va)
-            bx, by = to_screen(vb)
+            _d, ax, ay, bx, by = proj
             mx, my = 0.5 * (ax + bx), 0.5 * (ay + by)
             dx, dy = bx - ax, by - ay
             el = math.hypot(dx, dy) or 1.0
@@ -1069,6 +1568,9 @@ class Scatter3DDialog(QDialog):
             self._vector_len_cm = max(0.5, float(vector_len_cm))
         except (TypeError, ValueError):
             self._vector_len_cm = VECTOR_LEN_CM_DEFAULT
+        self._size_fields = None
+        self._size_on = False
+        self._size_transparent = False
         self.setWindowTitle('ARSYSplotQGIS · 3D')
         self.resize(1080, 720)
         self.setMinimumWidth(920)
@@ -1354,7 +1856,8 @@ class Scatter3DDialog(QDialog):
 
     def reload(
         self, group_field=None, keep_camera=True, display_mode=None,
-        arrow_size=None, vector_fixed=None, vector_len_cm=None,
+        arrow_size=None, vector_fixed=None, vector_len_cm=None, refits=None,
+        size_fields=None, size_on=None, size_transparent=None,
     ):
         if group_field:
             self._group_field = group_field
@@ -1369,17 +1872,38 @@ class Scatter3DDialog(QDialog):
                 self._vector_len_cm = max(0.5, float(vector_len_cm))
             except (TypeError, ValueError):
                 self._vector_len_cm = VECTOR_LEN_CM_DEFAULT
-        xs, ys, zs, cols, groups, lookup, segs = _collect_points(
+        if size_fields is not None:
+            self._size_fields = size_fields or None
+        if size_on is not None:
+            self._size_on = bool(size_on)
+        if size_transparent is not None:
+            self._size_transparent = bool(size_transparent)
+        if refits is None:
+            parent = self.parent()
+            getter = getattr(parent, '_refit_payload_for_3d', None)
+            if callable(getter):
+                with suppress(Exception):
+                    refits = getter()
+            if refits is None:
+                refits = getattr(self, '_refits', None) or []
+        self._refits = list(refits or [])
+        size_fields = self._size_fields if self._size_on else None
+        size_on_top = bool(self._size_on and not self._size_transparent)
+        xs, ys, zs, cols, groups, lookup, segs, boxes = _collect_points(
             self.layer, self._group_field,
             vector_fixed=bool(getattr(self, '_vector_fixed', False)),
             vector_len_cm=float(
                 getattr(self, '_vector_len_cm', VECTOR_LEN_CM_DEFAULT)
                 or VECTOR_LEN_CM_DEFAULT
             ),
+            size_fields=size_fields,
+            size_on_top=size_on_top,
         )
         self._lookup = lookup
+        self.cloud.set_size_mode(self._size_on, self._size_transparent)
         self.cloud.set_cloud(
-            xs, ys, zs, cols, groups, keep_camera=keep_camera, segs=segs
+            xs, ys, zs, cols, groups, keep_camera=keep_camera, segs=segs,
+            refits=self._refits, size_boxes=boxes if self._size_on else None,
         )
         has_vectors = bool(segs)
         if hasattr(self, 'btn_draw_vectors'):
@@ -1391,6 +1915,8 @@ class Scatter3DDialog(QDialog):
             self._sync_draw_buttons()
         filter_groups = list(groups)
         for _a, _b, _c, g in segs:
+            filter_groups.append(g)
+        for _corners, _c, g in (boxes or ()):
             filter_groups.append(g)
         self._rebuild_group_filters(filter_groups, lookup)
 
@@ -1998,10 +2524,16 @@ class Scatter3DDialog(QDialog):
 def open_3d_view(
     iface, layer, parent=None, group_field=None, display_mode='points',
     arrow_size=None, vector_fixed=False, vector_len_cm=VECTOR_LEN_CM_DEFAULT,
+    refits=None, size_fields=None, size_on=False, size_transparent=False,
 ):
     if layer is None:
         QMessageBox.warning(parent, '3D', 'No point layer loaded.')
         return False
+    size_kw = {
+        'size_fields': size_fields,
+        'size_on': bool(size_on),
+        'size_transparent': bool(size_transparent),
+    }
     live = []
     for dlg in getattr(iface, '_arsysplotqgis_3d', []):
         with suppress(AttributeError, RuntimeError, TypeError, ValueError):
@@ -2013,6 +2545,7 @@ def open_3d_view(
             group_field, keep_camera=True,
             display_mode=display_mode, arrow_size=arrow_size,
             vector_fixed=vector_fixed, vector_len_cm=vector_len_cm,
+            refits=refits, **size_kw,
         )
         dlg.raise_()
         dlg.activateWindow()
@@ -2023,6 +2556,14 @@ def open_3d_view(
         arrow_size=arrow_size,
         vector_fixed=vector_fixed, vector_len_cm=vector_len_cm,
     )
+    # __init__ already reloads; apply Size / refits from the dock.
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        dlg.reload(
+            group_field, keep_camera=False,
+            display_mode=display_mode, arrow_size=arrow_size,
+            vector_fixed=vector_fixed, vector_len_cm=vector_len_cm,
+            refits=refits, **size_kw,
+        )
     dlg.show()
     if not hasattr(iface, '_arsysplotqgis_3d'):
         iface._arsysplotqgis_3d = []
@@ -2046,7 +2587,8 @@ def apply_open_theme(iface, theme_name):
 
 def refresh_open_views(
     iface, layer, group_field=None, display_mode=None, arrow_size=None,
-    vector_fixed=None, vector_len_cm=None,
+    vector_fixed=None, vector_len_cm=None, refits=None,
+    size_fields=None, size_on=None, size_transparent=None,
 ):
     kept = []
     for dlg in getattr(iface, '_arsysplotqgis_3d', []):
@@ -2064,6 +2606,10 @@ def refresh_open_views(
                 group_field, keep_camera=True,
                 display_mode=display_mode, arrow_size=arrow_size,
                 vector_fixed=vector_fixed, vector_len_cm=vector_len_cm,
+                refits=refits,
+                size_fields=size_fields,
+                size_on=size_on,
+                size_transparent=size_transparent,
             )
     if hasattr(iface, '_arsysplotqgis_3d'):
         iface._arsysplotqgis_3d = kept

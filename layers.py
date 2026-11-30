@@ -8,6 +8,7 @@ from qgis.core import (
     QgsFeature,
     QgsFeatureRequest,
     QgsField,
+    QgsFillSymbol,
     QgsGeometry,
     QgsLineSymbol,
     QgsMapLayer,
@@ -142,8 +143,8 @@ def _tooltip_markup(text):
 GROUP_NAME = 'ARSYSplotQGIS'
 EMPTY_LABEL = '(empty)'
 GROUP_FIELD_HINTS = (
-    'group', 'material', 'nivell', 'level', 'categoria', 'taxo',
-    'grup', 'classe', 'class', 'type', 'tipo',
+    'material', 'categoria', 'nivell', 'level', 'taxo',
+    'tipus', 'type', 'tipo', 'classe', 'class',
 )
 MAX_GROUP_CHIPS = 80
 VECTOR_EPS = 1e-4
@@ -390,8 +391,10 @@ def vector_draw_endpoints(feat, fixed=False, fixed_cm=VECTOR_LEN_CM_DEFAULT,
                           options=None):
     """Endpoints for drawing: real directed axis, or fixed length (cm) along it.
 
-    Direction uses the **improved method** (adaptive flip). Fixed shafts are
-    centred on P1 when present, otherwise on the axis midpoint.
+    Direction uses the **improved method** (adaptive flip). Semantically
+    **P2→P3** is the long axis of the object's base on the ground and **P1**
+    is the centre of that base; Fixed shafts are therefore centred on P1
+    (otherwise on the axis midpoint) so the arrow lies on the base face.
     """
     ends = vector_endpoints(feat, options=options)
     if ends is None:
@@ -454,20 +457,28 @@ def group_label(value):
 
 
 def guess_group_field(layer):
-    """Prefer a classification field, not a unique id (that freezes the chips)."""
+    """Prefer ``material``; never invent a synthetic ``group`` column."""
     if layer is None:
-        return 'group'
+        return 'material'
     names = [f.name() for f in layer.fields()]
     if not names:
-        return 'group'
+        return 'material'
     lower = {n.lower(): n for n in names}
+    if 'material' in lower:
+        return lower['material']
     for hint in GROUP_FIELD_HINTS:
         if hint in lower:
             return lower[hint]
     nfeat = max(1, int(layer.featureCount() or 0))
     best = names[0]
     best_n = nfeat + 1
+    skip = {
+        'p1x', 'p1y', 'p1z', 'p2x', 'p2y', 'p2z', 'p3x', 'p3y', 'p3z',
+        'g_orientacio', 'g_pendent',
+    }
     for f in layer.fields():
+        if f.name().lower() in skip:
+            continue
         idx = layer.fields().lookupField(f.name())
         nuniq = nfeat
         with suppress(AttributeError, RuntimeError, TypeError, ValueError):
@@ -992,7 +1003,7 @@ def unique_groups(layer, field='group'):
 
 def group_class_attr(field):
     """Expression so categories match trimmed labels, not raw QVariant types."""
-    f = (field or 'group').replace('"', '""')
+    f = (field or 'material').replace('"', '""')
     empty = EMPTY_LABEL.replace("'", "''")
     return (
         'CASE'
@@ -1420,14 +1431,34 @@ def _set_marker_size(sym, head_mm):
     return False
 
 
-def _arrow_symbol_layer(color, width, head):
+# Fine near-black rim when the shaft sits on an opaque Size box (mm).
+_ARROW_ON_BOX_OUTLINE_MM = 0.12
+
+
+def _vector_contrast_color(color):
+    """Slightly lighten/darken so the shaft reads on a same-colour opaque box."""
+    c = QColor(color)
+    if not c.isValid():
+        c = QColor('#888888')
+    luma = (0.299 * c.red()) + (0.587 * c.green()) + (0.114 * c.blue())
+    # Qt: lighter/darker factor 100 = unchanged; ~130 = modest contrast.
+    if luma < 145:
+        return QColor(c.lighter(132))
+    return QColor(c.darker(128))
+
+
+def _arrow_symbol_layer(color, width, head, on_opaque_box=False):
     """QgsArrowSymbolLayer — heads stay visible on short Fixed shafts.
 
     MarkerLine + filled_arrowhead often drops the tip when the map-projected
     segment is shorter than the marker (common with Fixed cm lengths).
+
+    On the ground / transparent Size: solid group colour, no rim.
+    On opaque Size (shaft on the box top face): slightly contrasted fill plus
+    a very fine near-black outline so the arrow stays readable.
     """
     try:
-        from qgis.core import QgsArrowSymbolLayer
+        from qgis.core import QgsArrowSymbolLayer, QgsFillSymbol
     except Exception:
         return None
     props = {
@@ -1449,42 +1480,79 @@ def _arrow_symbol_layer(color, width, head):
         lyr = QgsArrowSymbolLayer.create(props)
     if lyr is None:
         return None
-    c = QColor(color)
+    base = QColor(color)
+    paint = _vector_contrast_color(base) if on_opaque_box else base
     with suppress(AttributeError, RuntimeError, TypeError, ValueError):
-        lyr.setColor(c)
+        lyr.setColor(paint)
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        if on_opaque_box:
+            fill = QgsFillSymbol.createSimple({
+                'color': qgis_color(paint),
+                'style': 'solid',
+                'outline_style': 'solid',
+                'outline_width': str(_ARROW_ON_BOX_OUTLINE_MM),
+                'outline_width_unit': 'MM',
+                'outline_color': '17,17,17,210',
+            })
+        else:
+            fill = QgsFillSymbol.createSimple({
+                'color': qgis_color(paint),
+                'style': 'solid',
+                'outline_style': 'no',
+                'outline_width': '0',
+                'outline_color': qgis_color(paint),
+            })
+        if fill is not None:
+            lyr.setSubSymbol(fill)
     return lyr
 
 
-def _line_sym(color, width, head=None):
+def _line_sym(color, width, head=None, on_opaque_box=False):
     width = max(0.2, float(width))
     head = max(ARROW_MM_MIN, float(ARROW_MM_DEFAULT if head is None else head))
-    c = QColor(color)
-    arrow_lyr = _arrow_symbol_layer(color, width, head)
+    base = QColor(color)
+    paint = _vector_contrast_color(base) if on_opaque_box else base
+    arrow_lyr = _arrow_symbol_layer(
+        color, width, head, on_opaque_box=on_opaque_box,
+    )
     if arrow_lyr is not None:
         sym = QgsLineSymbol()
         if sym.symbolLayerCount() > 0:
             sym.changeSymbolLayer(0, arrow_lyr)
         else:
             sym.appendSymbolLayer(arrow_lyr)
-        _apply_symbol_color(sym, c)
+        _apply_symbol_color(sym, paint)
         return sym
     # Fallback (older QGIS): simple stroke + MarkerLine arrowhead.
     sym = QgsLineSymbol.createSimple({
-        'line_color': qgis_color(c),
+        'line_color': qgis_color(paint),
         'line_width': str(width),
         'line_width_unit': 'MM',
         'capstyle': 'round',
         'joinstyle': 'round',
     })
-    _apply_symbol_color(sym, c)
+    _apply_symbol_color(sym, paint)
     ml = QgsMarkerLineSymbolLayer()
-    ml.setSubSymbol(_arrow_marker(color, head))
+    ml.setSubSymbol(_arrow_marker(paint, head))
     if hasattr(ml, 'setRotateSymbols'):
         ml.setRotateSymbols(True)
     if hasattr(ml, 'setAverageAngleLength'):
         with suppress(AttributeError, RuntimeError, TypeError, ValueError):
             ml.setAverageAngleLength(0)
     _place_marker_at_end(ml)
+    # Optional fine under-stroke when sitting on an opaque box.
+    if on_opaque_box:
+        under = QgsSimpleLineSymbolLayer()
+        under.setColor(QColor(17, 17, 17, 210))
+        under.setWidth(max(0.05, width + _ARROW_ON_BOX_OUTLINE_MM))
+        under.setWidthUnit(1)  # QgsUnitTypes.RenderMillimeters — fallback int
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            from qgis.core import QgsUnitTypes
+            under.setWidthUnit(QgsUnitTypes.RenderMillimeters)
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            under.setPenCapStyle(Qt.PenCapStyle.RoundCap)
+            under.setPenJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        sym.insertSymbolLayer(0, under)
     sym.appendSymbolLayer(ml)
     return sym
 
@@ -1532,7 +1600,9 @@ def _scale_line_symbol(sym, width_mm=None, head_mm=None):
         _set_marker_size(lyr.subSymbol() if hasattr(lyr, 'subSymbol') else None, head_mm)
 
 
-def style_lines_by_group(layer, field='group', width=0.6, head=None, values=None, cmap=None):
+def style_lines_by_group(layer, field='group', width=0.6, head=None, values=None,
+                         cmap=None, on_opaque_box=False):
+    """Style vector shafts. ``on_opaque_box``: contrast + fine rim on Size top."""
     if layer is None:
         return color_map(values or [], base=cmap)
     values = list(values) if values is not None else unique_groups(layer, field)
@@ -1542,10 +1612,16 @@ def style_lines_by_group(layer, field='group', width=0.6, head=None, values=None
     cats = []
     for val in values:
         color = cmap.get(val, QColor('#888888'))
-        cats.append(QgsRendererCategory(val, _line_sym(color, width, head), val))
+        cats.append(QgsRendererCategory(
+            val, _line_sym(color, width, head, on_opaque_box=on_opaque_box), val,
+        ))
         if val == EMPTY_LABEL:
             for raw in (NULL, '', None):
-                cats.append(QgsRendererCategory(raw, _line_sym(color, width, head), EMPTY_LABEL))
+                cats.append(QgsRendererCategory(
+                    raw,
+                    _line_sym(color, width, head, on_opaque_box=on_opaque_box),
+                    EMPTY_LABEL,
+                ))
     if not cats:
         return cmap
     renderer = QgsCategorizedSymbolRenderer(group_class_attr(field), cats)
@@ -1889,15 +1965,23 @@ def _replace_features(layer, feats):
     layer.triggerRepaint()
 
 
-def rebuild_vectors(source, dest, fixed=False, fixed_cm=VECTOR_LEN_CM_DEFAULT):
-    """LineStringZ directed shafts (improved sense) for rows that have an axis."""
+def rebuild_vectors(source, dest, fixed=False, fixed_cm=VECTOR_LEN_CM_DEFAULT,
+                    size_fields=None, size_on_top=False):
+    """LineStringZ directed shafts (improved sense) for rows that have an axis.
+
+    When ``size_on_top`` and ``size_fields`` are set (opaque Size boxes), each
+    shaft is translated from the ground/base axis onto the box top face.
+    """
     if source is None or dest is None:
         return 0
+    lift = bool(size_on_top and size_fields)
     feats = []
     for src in source.getFeatures():
         ends = vector_draw_endpoints(src, fixed=fixed, fixed_cm=fixed_cm)
         if ends is None:
             continue
+        if lift:
+            ends = _lift_endpoints(ends, size_vector_top_offset(src, size_fields))
         feat = QgsFeature(dest.fields())
         feat.setGeometry(_line_geom(ends[0], ends[1], with_z=True))
         feat.setAttributes(src.attributes())
@@ -2054,6 +2138,7 @@ def rebuild_section(source, section, mode, z_stretch=1.0, profile=None):
 def rebuild_section_lines(
     source, section, mode, z_stretch=1.0, profile=None,
     fixed=False, fixed_cm=VECTOR_LEN_CM_DEFAULT,
+    size_fields=None, size_on_top=False,
 ):
     """Project P2→P3 (or fixed-length shafts) onto XZ/YZ or profile UZ/VZ."""
     if source is None or section is None:
@@ -2061,6 +2146,7 @@ def rebuild_section_lines(
     from . import profile as P
 
     stretch = _clamp_z_stretch(z_stretch)
+    lift = bool(size_on_top and size_fields)
     frame = None
     wide_m = 0.0
     if profile:
@@ -2082,6 +2168,8 @@ def rebuild_section_lines(
         ends = vector_draw_endpoints(src, fixed=fixed, fixed_cm=fixed_cm)
         if ends is None:
             continue
+        if lift:
+            ends = _lift_endpoints(ends, size_vector_top_offset(src, size_fields))
         a, b = ends
         # Keep vector if either real endpoint (or midpoint) sits in the profile.
         if frame is not None:
@@ -2306,3 +2394,487 @@ def xyz_extent(layer):
     def span(a, b):
         return (a - 0.5, b + 0.5) if a == b else (a, b)
     return {'x': span(xmin, xmax), 'y': span(ymin, ymax), 'z': span(zmin, zmax)}
+
+
+# ---------------------------------------------------------------------------
+# Size mode: real-size object boxes from llarg / ample / gruix (millimetres)
+# ---------------------------------------------------------------------------
+
+SIZE_DIM_KEYS = ('llarg', 'ample', 'gruix')
+
+
+def resolve_size_fields(layer):
+    """Return ``{llarg, ample, gruix: field_name}`` or None if any is missing."""
+    if layer is None:
+        return None
+    from . import arche10_fields as A10
+
+    found = {}
+    for field in layer.fields():
+        name = field.name()
+        canon = A10.canonicalize(name)
+        if canon in SIZE_DIM_KEYS and canon not in found:
+            found[canon] = name
+    if all(k in found for k in SIZE_DIM_KEYS):
+        return found
+    return None
+
+
+def _size_mm(feat, field_name):
+    """Positive finite millimetres, or None."""
+    if not field_name:
+        return None
+    idx = feat.fields().lookupField(field_name)
+    if idx < 0:
+        return None
+    raw = feat[idx]
+    if raw is None or raw == NULL:
+        return None
+    try:
+        val = float(str(raw).strip().replace(',', '.'))
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(val) or val <= 0.0:
+        return None
+    return val
+
+
+def _rect_polygon(cx, cy, half_w, half_h):
+    """Axis-aligned rectangle centred on (cx, cy)."""
+    if half_w <= 0.0 or half_h <= 0.0:
+        return None
+    ring = [
+        QgsPointXY(cx - half_w, cy - half_h),
+        QgsPointXY(cx + half_w, cy - half_h),
+        QgsPointXY(cx + half_w, cy + half_h),
+        QgsPointXY(cx - half_w, cy + half_h),
+        QgsPointXY(cx - half_w, cy - half_h),
+    ]
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        return QgsGeometry.fromPolygonXY([ring])
+    return None
+
+
+def _feature_size_angles(feat):
+    """``(orient_deg, pend_deg)`` from G_* fields or vector; else ``(None, None)``.
+
+    Prefer finite ``G_orientacio`` / ``G_pendent``. Missing values are filled
+    from the P2→P3 axis (improved method) when a vector exists.
+    """
+    orient = pend = None
+    i_o = feat.fields().lookupField('G_orientacio')
+    i_p = feat.fields().lookupField('G_pendent')
+    if i_o >= 0 and _finite_attr(feat[i_o]):
+        with suppress(TypeError, ValueError):
+            orient = float(feat[i_o])
+    if i_p >= 0 and _finite_attr(feat[i_p]):
+        with suppress(TypeError, ValueError):
+            pend = float(feat[i_p])
+    if orient is not None and pend is not None:
+        return orient, pend
+    angles = vector_angles(feat)
+    if angles:
+        if orient is None and angles.get('orientacio') is not None:
+            orient = float(angles['orientacio'])
+        if pend is None and angles.get('inclinacio') is not None:
+            pend = float(angles['inclinacio'])
+    if orient is None and pend is None:
+        return None, None
+    if orient is None:
+        orient = 0.0
+    if pend is None:
+        pend = 0.0
+    # Clamp to plugin conventions.
+    orient = (orient % 360.0 + 360.0) % 360.0
+    pend = max(0.0, min(90.0, pend))
+    return orient, pend
+
+
+def _size_frame_units(orient_deg, pend_deg):
+    """Unit long / width / upward-thickness for a Size box (P1 base model)."""
+    az = math.radians(float(orient_deg))
+    inc = math.radians(float(pend_deg))
+    cl, sl = math.cos(inc), math.sin(inc)
+    ux = math.sin(az) * cl
+    uy = math.cos(az) * cl
+    uz = -sl
+    wx = math.cos(az)
+    wy = -math.sin(az)
+    wz = 0.0
+    tx = uy * wz - uz * wy
+    ty = uz * wx - ux * wz
+    tz = ux * wy - uy * wx
+    tn = math.sqrt(tx * tx + ty * ty + tz * tz)
+    if tn < 1e-12:
+        tx, ty, tz = -uy, ux, 0.0
+        tn = math.sqrt(tx * tx + ty * ty)
+        if tn < 1e-12:
+            tx, ty, tz = 0.0, 0.0, 1.0
+            tn = 1.0
+    tx, ty, tz = tx / tn, ty / tn, tz / tn
+    if tz < 0.0:
+        tx, ty, tz = -tx, -ty, -tz
+    return (ux, uy, uz), (wx, wy, wz), (tx, ty, tz)
+
+
+def _oriented_box_corners(cx, cy, cz, length_m, width_m, thick_m, orient_deg, pend_deg):
+    """Eight corners of a 3D box resting on its base at P1.
+
+    Excavation model:
+    - **P1** = centre of the base on the ground (the face the object rests on).
+    - **P2→P3** / angles = long axis of that base face (``llarg``).
+    - ``ample`` = base width (horizontal ⊥ azimuth); ``gruix`` rises from the
+      base into the object (thickness normal flipped so it points upward).
+
+    Long axis follows azimuth (0°=North, clockwise) and inclination
+    (0°=horizontal, 90°=vertical, tip down). The base face lies in the
+    plane through P1 spanned by long×width; thickness goes from the base
+    (``st=0``) to the opposite face (``st=1``), not ± half around P1.
+    """
+    (ux, uy, uz), (wx, wy, wz), (tx, ty, tz) = _size_frame_units(
+        orient_deg, pend_deg,
+    )
+    hl = max(0.0, float(length_m)) * 0.5
+    ha = max(0.0, float(width_m)) * 0.5
+    hg = max(0.0, float(thick_m))
+    corners = []
+    for sln in (-1.0, 1.0):
+        for sw in (-1.0, 1.0):
+            for st in (0.0, 1.0):
+                corners.append((
+                    cx + sln * hl * ux + sw * ha * wx + st * hg * tx,
+                    cy + sln * hl * uy + sw * ha * wy + st * hg * ty,
+                    cz + sln * hl * uz + sw * ha * wz + st * hg * tz,
+                ))
+    return corners
+
+
+def size_vector_top_offset(feat, size_fields):
+    """Offset (dx, dy, dz) from the base vector up to the Size box top face.
+
+    Used when Size boxes are opaque: the shaft stays the long-axis direction
+    of the base, but is drawn on the upper face of the volume. Returns
+    ``None`` when dimensions / thickness are missing.
+    """
+    if feat is None or not size_fields:
+        return None
+    gg = _size_mm(feat, size_fields.get('gruix'))
+    if gg is None:
+        return None
+    gm = gg / 1000.0
+    if gm <= 0.0:
+        return None
+    orient, pend = _feature_size_angles(feat)
+    if orient is None and pend is None:
+        return (0.0, 0.0, gm)
+    _u, _w, t = _size_frame_units(orient, pend)
+    return (t[0] * gm, t[1] * gm, t[2] * gm)
+
+
+def size_box_corners_world(feat, size_fields):
+    """Eight world ``(x, y, z)`` corners for a Size box, or ``None``.
+
+    Same P1-base model as Plan / sections. Without angles the footprint is
+    axis-aligned (``llarg`` along X, ``ample`` along Y, ``gruix`` up in Z).
+    Corner order matches ``_oriented_box_corners`` (sln × sw × st).
+    """
+    if feat is None or not size_fields:
+        return None
+    ll = _size_mm(feat, size_fields.get('llarg'))
+    aa = _size_mm(feat, size_fields.get('ample'))
+    gg = _size_mm(feat, size_fields.get('gruix'))
+    if ll is None or aa is None or gg is None:
+        return None
+    geom = feat.geometry()
+    if geom is None or geom.isEmpty():
+        return None
+    pt = geom.constGet()
+    _ok = False
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        x, y = float(pt.x()), float(pt.y())
+        z = float(pt.z()) if pt.is3D() else 0.0
+        _ok = True
+    if not _ok:
+        return None
+    if feat.fields().lookupField('p1z') >= 0:
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            pz = feat['p1z']
+            if pz is not None and _finite_attr(pz):
+                z = float(pz)
+    lm, am, gm = ll / 1000.0, aa / 1000.0, gg / 1000.0
+    orient, pend = _feature_size_angles(feat)
+    if orient is None and pend is None:
+        hl, ha = lm * 0.5, am * 0.5
+        corners = []
+        for sln in (-1.0, 1.0):
+            for sw in (-1.0, 1.0):
+                for st in (0.0, 1.0):
+                    corners.append((
+                        x + sln * hl,
+                        y + sw * ha,
+                        z + st * gm,
+                    ))
+        return corners
+    return _oriented_box_corners(x, y, z, lm, am, gm, orient, pend)
+
+
+def _lift_endpoints(ends, offset):
+    if ends is None or offset is None:
+        return ends
+    dx, dy, dz = offset
+    a, b = ends
+    return (
+        (float(a[0]) + dx, float(a[1]) + dy, float(a[2]) + dz),
+        (float(b[0]) + dx, float(b[1]) + dy, float(b[2]) + dz),
+    )
+
+
+def _convex_hull_xy(points):
+    """Monotone-chain convex hull for ``(x, y, …)`` → closed ring of QgsPointXY."""
+    pts = []
+    seen = set()
+    for p in points or ():
+        try:
+            x, y = float(p[0]), float(p[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        key = (round(x, 9), round(y, 9))
+        if key in seen:
+            continue
+        seen.add(key)
+        pts.append((x, y))
+    if len(pts) < 3:
+        return None
+    pts.sort()
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lower = []
+    for p in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0.0:
+            lower.pop()
+        lower.append(p)
+    upper = []
+    for p in reversed(pts):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0.0:
+            upper.pop()
+        upper.append(p)
+    ring = lower[:-1] + upper[:-1]
+    if len(ring) < 3:
+        return None
+    ring.append(ring[0])
+    return [QgsPointXY(x, y) for x, y in ring]
+
+
+def _polygon_from_points2(points):
+    """Polygon from 2D points (convex hull)."""
+    ring = _convex_hull_xy(points)
+    if not ring:
+        return None
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        return QgsGeometry.fromPolygonXY([ring])
+    return None
+
+
+def make_size_layer(name, crs, fields_template, section=False):
+    """Polygon memory layer for real-size object boxes."""
+    auth = crs.authid() if crs and crs.isValid() else ''
+    uri = 'Polygon?crs=%s' % (auth or 'EPSG:25831')
+    layer = QgsVectorLayer(uri, name, 'memory')
+    if not layer.isValid():
+        layer = QgsVectorLayer('Polygon', name, 'memory')
+    _copy_fields(layer, fields_template)
+    layer.setCustomProperty(
+        'arsysplotqgis', 'size-section' if section else 'size',
+    )
+    return layer
+
+
+def _fill_box_sym(color, outline_mm=0.2, opaque=False):
+    c = QColor(color)
+    if not c.isValid():
+        c = QColor('#888888')
+    fill = QColor(c)
+    fill.setAlpha(255 if opaque else 150)
+    outline = QColor(c)
+    outline.setAlpha(255 if opaque else 230)
+    outline_mm = max(0.05, float(outline_mm))
+    sym = QgsFillSymbol.createSimple({
+        'color': qgis_color(fill),
+        'style': 'solid',
+        'outline_color': qgis_color(outline),
+        'outline_width': str(outline_mm),
+        'outline_width_unit': 'MM',
+        'outline_style': 'solid',
+    })
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        sym.setColor(fill)
+    return sym
+
+
+def style_size_by_group(layer, field='material', cmap=None, values=None,
+                        opaque=True):
+    """Categorised fill boxes (same Group field / colours as points).
+
+    ``opaque=True`` (default) paints solid fills; ``False`` uses a translucent
+    fill so overlaps stay readable (Transparent switch On).
+    """
+    if layer is None:
+        return color_map(values or [], base=cmap)
+    values = list(values) if values is not None else unique_groups(layer, field)
+    cmap = color_map(values, base=cmap)
+    opaque = bool(opaque)
+    cats = []
+    for val in values:
+        color = cmap.get(val, QColor('#888888'))
+        cats.append(QgsRendererCategory(val, _fill_box_sym(color, opaque=opaque), val))
+        if val == EMPTY_LABEL:
+            for raw in (NULL, '', None):
+                cats.append(
+                    QgsRendererCategory(
+                        raw, _fill_box_sym(color, opaque=opaque), EMPTY_LABEL,
+                    )
+                )
+    if not cats:
+        return cmap
+    renderer = QgsCategorizedSymbolRenderer(group_class_attr(field), cats)
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        renderer.setClassAttribute(group_class_attr(field))
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        layer.setCustomProperty('arsysplotqgis_group', str(field or ''))
+    layer.setRenderer(renderer)
+    layer.triggerRepaint()
+    return cmap
+
+
+def _size_section_h(x, y, mode, frame, P):
+    """Section horizontal coordinate for a world (x, y) point."""
+    if frame is not None:
+        uv = P.to_uv(x, y, frame)
+        if uv is None:
+            return None
+        if mode == 'long':
+            return P.long_h_from_uv(uv[0], frame)
+        return P.trans_h_from_xy(x, y, frame)
+    return x if mode == 'long' else y
+
+
+def rebuild_size_plan(source, dest, size_fields):
+    """Plan XY boxes from mm dims; base centred on P1 (see oriented corners)."""
+    if source is None or dest is None or not size_fields:
+        return 0
+    fl = size_fields.get('llarg')
+    fa = size_fields.get('ample')
+    fg = size_fields.get('gruix')
+    feats = []
+    for src in source.getFeatures():
+        ll = _size_mm(src, fl)
+        aa = _size_mm(src, fa)
+        gg = _size_mm(src, fg)
+        if ll is None or aa is None or gg is None:
+            continue
+        geom = src.geometry()
+        if geom is None or geom.isEmpty():
+            continue
+        pt = geom.constGet()
+        _ok = False
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            x, y = float(pt.x()), float(pt.y())
+            z = float(pt.z()) if pt.is3D() else 0.0
+            _ok = True
+        if not _ok:
+            continue
+        lm, am, gm = ll / 1000.0, aa / 1000.0, gg / 1000.0
+        orient, pend = _feature_size_angles(src)
+        if orient is None and pend is None:
+            # No angles / vector → axis-aligned footprint (llarg × ample).
+            box = _rect_polygon(x, y, lm * 0.5, am * 0.5)
+        else:
+            corners = _oriented_box_corners(
+                x, y, z, lm, am, gm, orient, pend,
+            )
+            box = _polygon_from_points2(corners)
+        if box is None or box.isEmpty():
+            continue
+        feat = QgsFeature(dest.fields())
+        feat.setGeometry(box)
+        feat.setAttributes(src.attributes())
+        feats.append(feat)
+    _replace_features(dest, feats)
+    return len(feats)
+
+
+def rebuild_size_section(source, dest, size_fields, mode, z_stretch=1.0,
+                         profile=None):
+    """Section boxes; oriented silhouette when angles/vector exist."""
+    if source is None or dest is None or not size_fields:
+        return 0
+    from . import profile as P
+
+    stretch = _clamp_z_stretch(z_stretch)
+    fl = size_fields.get('llarg')
+    fa = size_fields.get('ample')
+    fg = size_fields.get('gruix')
+    frame = None
+    wide_m = 0.0
+    if profile:
+        frame = profile.get('frame')
+        try:
+            wide_m = float(profile.get('wide_m') or 0.0)
+        except (TypeError, ValueError):
+            wide_m = 0.0
+        if frame is None or wide_m <= 0.0:
+            clear_section(dest)
+            return 0
+    feats = []
+    for src in source.getFeatures():
+        ll = _size_mm(src, fl)
+        aa = _size_mm(src, fa)
+        gg = _size_mm(src, fg)
+        if ll is None or aa is None or gg is None:
+            continue
+        geom = src.geometry()
+        if geom is None or geom.isEmpty():
+            continue
+        pt = geom.constGet()
+        _ok = False
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            x, y, z = float(pt.x()), float(pt.y()), float(pt.z()) if pt.is3D() else 0.0
+            _ok = True
+        if not _ok:
+            continue
+        if frame is not None and not P.in_corridor(x, y, frame, wide_m):
+            continue
+        lm, am, gm = ll / 1000.0, aa / 1000.0, gg / 1000.0
+        orient, pend = _feature_size_angles(src)
+        if orient is None and pend is None:
+            h = _size_section_h(x, y, mode, frame, P)
+            if h is None:
+                continue
+            # Base at P1 (z); gruix rises upward. Horizontal: llarg / ample.
+            half_h = ((lm if mode == 'long' else am) * 0.5)
+            half_v = gm * 0.5 * stretch
+            z_mid = (z + gm * 0.5) * stretch
+            box = _rect_polygon(h, z_mid, half_h, half_v)
+        else:
+            corners = _oriented_box_corners(
+                x, y, z, lm, am, gm, orient, pend,
+            )
+            pts2 = []
+            for cx, cy, cz in corners:
+                h = _size_section_h(cx, cy, mode, frame, P)
+                if h is None:
+                    continue
+                pts2.append((h, cz * stretch))
+            box = _polygon_from_points2(pts2)
+        if box is None or box.isEmpty():
+            continue
+        feat = QgsFeature(dest.fields())
+        feat.setGeometry(box)
+        feat.setAttributes(src.attributes())
+        feats.append(feat)
+    _replace_features(dest, feats)
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        dest.setCustomProperty('arsysplotqgis_z_stretch', '%.6g' % stretch)
+    return len(feats)

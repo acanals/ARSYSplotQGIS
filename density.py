@@ -115,7 +115,7 @@ COLOR_SCHEMES = (
         (0.50, 168, 132, 88), (0.75, 198, 176, 128),
         (1.00, 232, 220, 188),
     )),
-    ('archeo', 'Archeo', (
+    ('arsys', 'ARSYS', (
         # Dense dark → cream (terrain × sediment); Invert flips light→dark.
         (0.00, 36, 58, 88), (0.20, 42, 128, 118),
         (0.40, 98, 168, 92), (0.58, 188, 186, 72),
@@ -140,16 +140,85 @@ COLOR_SCHEMES = (
 )
 
 _SCHEME_MAP = {sid: (label, stops) for sid, label, stops in COLOR_SCHEMES}
-DEFAULT_SCHEME = 'archeo'
+DEFAULT_SCHEME = 'arsys'
+# Two-stop ramp chosen in Resources when Colour = Custom (not in COLOR_SCHEMES).
+CUSTOM_SCHEME = 'custom'
+CUSTOM_LABEL = 'Custom'
+# Defaults echo ARSYS ends (dense dark → cream) so Custom looks familiar.
+_DEFAULT_CUSTOM_STOPS = (
+    (0.00, 36, 58, 88),
+    (1.00, 252, 236, 196),
+)
+_custom_stops = list(_DEFAULT_CUSTOM_STOPS)
+
+
+def _rgb_tuple(color):
+    """Return (r, g, b) from QColor / #rrggbb / (r,g,b)."""
+    if isinstance(color, QColor):
+        if not color.isValid():
+            return None
+        return (int(color.red()), int(color.green()), int(color.blue()))
+    if isinstance(color, (tuple, list)) and len(color) >= 3:
+        with suppress(TypeError, ValueError):
+            return (int(color[0]), int(color[1]), int(color[2]))
+        return None
+    text = str(color or '').strip()
+    if text.startswith('#') and len(text) >= 7:
+        with suppress(TypeError, ValueError):
+            return (
+                int(text[1:3], 16),
+                int(text[3:5], 16),
+                int(text[5:7], 16),
+            )
+    return None
+
+
+def set_custom_colors(c0, c1):
+    """Set Custom ramp endpoints (start → end). Invalid colours are ignored."""
+    global _custom_stops
+    rgb0 = _rgb_tuple(c0)
+    rgb1 = _rgb_tuple(c1)
+    if rgb0 is None and rgb1 is None:
+        return
+    cur0 = _custom_stops[0][1:]
+    cur1 = _custom_stops[-1][1:]
+    if rgb0 is None:
+        rgb0 = cur0
+    if rgb1 is None:
+        rgb1 = cur1
+    _custom_stops = [(0.00, rgb0[0], rgb0[1], rgb0[2]), (1.00, rgb1[0], rgb1[1], rgb1[2])]
+
+
+def custom_colors():
+    """Current Custom endpoints as ``(QColor, QColor)``."""
+    t0, r0, g0, b0 = _custom_stops[0]
+    t1, r1, g1, b1 = _custom_stops[-1]
+    return QColor(r0, g0, b0), QColor(r1, g1, b1)
+
+
+def custom_color_hexes():
+    """Current Custom endpoints as ``('#rrggbb', '#rrggbb')``."""
+    c0, c1 = custom_colors()
+    return (
+        '#%02x%02x%02x' % (c0.red(), c0.green(), c0.blue()),
+        '#%02x%02x%02x' % (c1.red(), c1.green(), c1.blue()),
+    )
 
 
 def resolve_scheme(name):
+    if name == CUSTOM_SCHEME:
+        return CUSTOM_SCHEME
+    # Prefs / layers saved before the rename still say "archeo".
+    if name == 'archeo':
+        name = 'arsys'
     if name in _SCHEME_MAP:
         return name
     return DEFAULT_SCHEME
 
 
 def scheme_stops(name):
+    if resolve_scheme(name) == CUSTOM_SCHEME:
+        return tuple(_custom_stops)
     return _SCHEME_MAP[resolve_scheme(name)][1]
 
 

@@ -31,90 +31,43 @@ from qgis.PyQt.QtWidgets import (
     QWidget,
 )
 
+from . import arche10_fields as A10
 from .crs_util import site_crs
-from .layers import html_tooltip
+from .layers import EMPTY_LABEL, html_tooltip
 
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(PLUGIN_DIR, "data")
 SAMPLE_CSV = os.path.join(DATA_DIR, "sample.csv")
 SAMPLE_COLORS = os.path.join(DATA_DIR, "sample.colors")
 
-X_HINTS = ("p1x", "x1", "x", "east", "easting")
-Y_HINTS = ("p1y", "y1", "y", "north", "northing")
-Z_HINTS = ("p1z", "z1", "z", "elev", "elevation", "cota")
-P2X_HINTS = ("p2x", "x2")
-P2Y_HINTS = ("p2y", "y2")
-P2Z_HINTS = ("p2z", "z2")
-P3X_HINTS = ("p3x", "x3")
-P3Y_HINTS = ("p3y", "y3")
-P3Z_HINTS = ("p3z", "z3")
-G_HINTS = ("material", "grup", "group", "categoria", "nivell", "level")
-G_ORIENT_HINTS = (
-    "g_orientacio",
-    "g_orientation",
-    "g_orientacion",
-    "g_orientazione",
-    "g_orientierung",
-)
-G_PENDENT_HINTS = (
-    "g_pendent",
-    "g_slope",
-    "g_pente",
-    "g_pendiente",
-    "g_pendenza",
-    "g_neigung",
-)
-
-
-def _norm_header_key(name):
-    return str(name or "").strip().lower().replace(" ", "_").replace("-", "_")
+X_HINTS = A10.X_HINTS
+Y_HINTS = A10.Y_HINTS
+Z_HINTS = A10.Z_HINTS
+P2X_HINTS = A10.P2X_HINTS
+P2Y_HINTS = A10.P2Y_HINTS
+P2Z_HINTS = A10.P2Z_HINTS
+P3X_HINTS = A10.P3X_HINTS
+P3Y_HINTS = A10.P3Y_HINTS
+P3Z_HINTS = A10.P3Z_HINTS
+G_ORIENT_HINTS = A10.G_ORIENT_HINTS
+G_PENDENT_HINTS = A10.G_PENDENT_HINTS
 
 
 def _is_g_orient_header(name):
-    return _norm_header_key(name) in G_ORIENT_HINTS
+    return A10.canonicalize(name) == "G_orientacio"
 
 
 def _is_g_pendent_header(name):
-    return _norm_header_key(name) in G_PENDENT_HINTS
-
-
-def _header_index_hints(headers, hints):
-    lower = [_norm_header_key(h) for h in headers]
-    want = {_norm_header_key(h) for h in hints}
-    for i, h in enumerate(lower):
-        if h in want:
-            return i
-    return None
+    return A10.canonicalize(name) == "G_pendent"
 
 
 def _guess(headers, hints):
-    lower = [h.lower().strip() for h in headers]
-    for hint in hints:
-        for i, h in enumerate(lower):
-            if h == hint:
-                return headers[i]
-    for hint in hints:
-        if len(hint) < 2:
-            continue
-        for i, h in enumerate(lower):
-            if hint in h:
-                return headers[i]
-    return headers[0] if headers else ""
+    found = A10.guess_header(headers, hints)
+    return found or (headers[0] if headers else "")
 
 
 def _guess_optional(headers, hints):
-    lower = [h.lower().strip() for h in headers]
-    for hint in hints:
-        for i, h in enumerate(lower):
-            if h == hint:
-                return headers[i]
-    for hint in hints:
-        if len(hint) < 2:
-            continue
-        for i, h in enumerate(lower):
-            if hint in h:
-                return headers[i]
-    return ""
+    return A10.guess_header(headers, hints)
 
 
 def sniff_csv(path):
@@ -361,13 +314,57 @@ def normalize_p123(x1, y1, z1, x2, y2, z2, x3, y3, z3):
     return None
 
 
+def _collect_operative_extras(
+    headers,
+    samples,
+    used_names,
+    geom_sources,
+    angle_sources,
+):
+    """Map remaining file columns → Arche10 canonical extras (or keep original).
+
+    Geometry / G_* sources are not duplicated. Classification columns used as
+    Group stay available under their canonical name (e.g. material).
+    """
+    extra = []
+    used = set(used_names)
+    claimed_canon = set()
+    for h in headers:
+        if h in angle_sources:
+            continue
+        canon = A10.canonicalize(h)
+        # Do not duplicate core geometry / angle fields.
+        if canon in A10.COORD_FIELDS or canon in A10.CORE_ANGLE_FIELDS:
+            continue
+        if h in geom_sources and not A10.is_known_canonical(canon):
+            # Pure geometry source with no Arche10 identity — skip duplicate.
+            continue
+        if A10.is_known_canonical(canon):
+            if canon in claimed_canon:
+                continue
+            key = canon
+            claimed_canon.add(canon)
+        else:
+            if h in geom_sources:
+                continue
+            key = h
+        n = 2
+        base = key
+        while key in used:
+            key = "%s_%d" % (base, n)
+            n += 1
+        used.add(key)
+        kind = _field_kind(samples.get(h, []))
+        extra.append((h, key, kind))
+    return extra
+
+
 def build_pointz_from_table(
     headers,
     data,
     x_field,
     y_field,
     z_field,
-    group_field,
     crs=None,
     p2x_field="",
     p2y_field="",
@@ -375,10 +372,17 @@ def build_pointz_from_table(
     p3x_field="",
     p3y_field="",
     p3z_field="",
+    orient_field="",
+    pendent_field="",
     source_path="",
     layer_name="",
+    **_legacy,
 ):
-    """Build PointZ memory layer from in-memory header + row strings."""
+    """Build PointZ memory layer from in-memory header + row strings.
+
+    No synthetic ``group`` column: classification uses real attributes
+    (prefer ``material`` after load). ``**_legacy`` absorbs old ``group_field``.
+    """
     has_p1 = x_field in headers and y_field in headers
     has_p2 = p2x_field in headers and p2y_field in headers and p2z_field in headers
     has_p3 = p3x_field in headers and p3y_field in headers and p3z_field in headers
@@ -419,11 +423,10 @@ def build_pointz_from_table(
         "p3x",
         "p3y",
         "p3z",
-        "group",
         "G_orientacio",
         "G_pendent",
     ):
-        fields.append(_qgs_field(key, "string" if key == "group" else "double"))
+        fields.append(_qgs_field(key, "double"))
     used = {
         "p1x",
         "p1y",
@@ -434,24 +437,45 @@ def build_pointz_from_table(
         "p3x",
         "p3y",
         "p3z",
-        "group",
         "G_orientacio",
         "G_pendent",
     }
-    extra = []
-    for h in headers:
-        # Angle columns are merged into canonical G_* (not duplicated as extras).
-        if _is_g_orient_header(h) or _is_g_pendent_header(h):
-            continue
-        key = h
-        n = 2
-        while key in used:
-            key = "%s_%d" % (h, n)
-            n += 1
-        used.add(key)
-        kind = _field_kind(samples.get(h, []))
-        extra.append((h, key, kind))
+    geom_sources = {
+        f
+        for f in (
+            x_field,
+            y_field,
+            z_field,
+            p2x_field,
+            p2y_field,
+            p2z_field,
+            p3x_field,
+            p3y_field,
+            p3z_field,
+        )
+        if f
+    }
+    # Resolve angle columns: explicit mapping, else Arche10 synonyms.
+    orient_src = orient_field or A10.guess_header(headers, G_ORIENT_HINTS)
+    pendent_src = pendent_field or A10.guess_header(headers, G_PENDENT_HINTS)
+    angle_sources = {f for f in (orient_src, pendent_src) if f}
+    extra = _collect_operative_extras(
+        headers, samples, used, geom_sources, angle_sources
+    )
+    for _src, key, kind in extra:
         fields.append(_qgs_field(key, kind))
+        used.add(key)
+
+    # Always expose material for Group → Field (empty cells → (empty)).
+    material_src = None
+    for h in headers:
+        if A10.canonicalize(h) == "material":
+            material_src = h
+            break
+    has_material_extra = any(key == "material" for _src, key, _k in extra)
+    if not has_material_extra:
+        fields.append(_qgs_field("material", "string"))
+        used.add("material")
 
     prov = layer.dataProvider()
     prov.addAttributes(list(fields))
@@ -466,9 +490,9 @@ def build_pointz_from_table(
     i3x = _col_index(headers, p3x_field)
     i3y = _col_index(headers, p3y_field)
     i3z = _col_index(headers, p3z_field)
-    ig = _col_index(headers, group_field)
-    i_orient = _header_index_hints(headers, G_ORIENT_HINTS)
-    i_pendent = _header_index_hints(headers, G_PENDENT_HINTS)
+    i_orient = _col_index(headers, orient_src) if orient_src else None
+    i_pendent = _col_index(headers, pendent_src) if pendent_src else None
+    i_material = _col_index(headers, material_src) if material_src else None
 
     feats = []
     skipped = 0
@@ -500,9 +524,6 @@ def build_pointz_from_table(
             x3 = y3 = z3 = None
         else:
             x3, y3, z3 = p3
-        g = str(cell(ig)).strip() if ig is not None else ""
-        if not g:
-            g = "(empty)"
         file_o = _to_float(cell(i_orient)) if i_orient is not None else None
         file_p = _to_float(cell(i_pendent)) if i_pendent is not None else None
         derived = None
@@ -522,11 +543,14 @@ def build_pointz_from_table(
                 g_pend = 90.0
         feat = QgsFeature(layer.fields())
         feat.setGeometry(QgsGeometry(QgsPoint(x1, y1, z1)))
-        attrs = [x1, y1, z1, x2, y2, z2, x3, y3, z3, g, g_orient, g_pend]
-        for src, _key, kind in extra:
+        attrs = [x1, y1, z1, x2, y2, z2, x3, y3, z3, g_orient, g_pend]
+        for src, key, kind in extra:
             i = headers.index(src)
             raw = cell(i)
-            if kind == "double":
+            if key == "material":
+                text = str(raw).strip() if raw is not None else ""
+                attrs.append(text if text else EMPTY_LABEL)
+            elif kind == "double":
                 attrs.append(_to_float(raw))
             elif kind == "int":
                 try:
@@ -535,6 +559,10 @@ def build_pointz_from_table(
                     attrs.append(None)
             else:
                 attrs.append(str(raw) if raw is not None else "")
+        if not has_material_extra:
+            raw_m = cell(i_material) if i_material is not None else ""
+            text = str(raw_m).strip() if raw_m is not None else ""
+            attrs.append(text if text else EMPTY_LABEL)
         feat.setAttributes(attrs)
         feats.append(feat)
 
@@ -553,7 +581,7 @@ def build_pointz_layer(
     x_field,
     y_field,
     z_field,
-    group_field,
+    group_field=None,
     crs=None,
     p2x_field="",
     p2y_field="",
@@ -561,9 +589,15 @@ def build_pointz_layer(
     p3x_field="",
     p3y_field="",
     p3z_field="",
+    orient_field="",
+    pendent_field="",
     sheet="",
 ):
-    """CSV or spreadsheet path → PointZ memory layer."""
+    """CSV or spreadsheet path → PointZ memory layer.
+
+    ``group_field`` is ignored (kept for call-site compatibility).
+    """
+    del group_field  # no synthetic group column
     if is_spreadsheet_path(path):
         headers, data, sheet_name = sniff_spreadsheet(path, sheet or None)
         name = "%s_%s" % (
@@ -579,7 +613,6 @@ def build_pointz_layer(
         x_field,
         y_field,
         z_field,
-        group_field,
         crs=crs,
         p2x_field=p2x_field,
         p2y_field=p2y_field,
@@ -587,6 +620,8 @@ def build_pointz_layer(
         p3x_field=p3x_field,
         p3y_field=p3y_field,
         p3z_field=p3z_field,
+        orient_field=orient_field,
+        pendent_field=pendent_field,
         source_path=path,
         layer_name=name,
     )
@@ -613,7 +648,7 @@ class ImportCsvDialog(QDialog):
             "<b>1.</b> Choose the file type &nbsp;→&nbsp; "
             "<b>2.</b> Open the file &nbsp;→&nbsp; "
             "<b>3.</b> (Spreadsheets) pick the sheet &nbsp;→&nbsp; "
-            "<b>4.</b> Map P1 / P2 / P3 / Group &nbsp;→&nbsp; OK"
+            "<b>4.</b> Map P1 / P2 / P3 and angles &nbsp;→&nbsp; OK"
         )
         steps.setWordWrap(True)
 
@@ -650,10 +685,16 @@ class ImportCsvDialog(QDialog):
         self.cmb_p3x = QComboBox()
         self.cmb_p3y = QComboBox()
         self.cmb_p3z = QComboBox()
-        self.cmb_g = QComboBox()
-        self.cmb_g.addItem("(none)", "")
+        self.cmb_orient = QComboBox()
+        self.cmb_pendent = QComboBox()
 
         hint = QLabel(
+            "Arche10 mapping: dropdowns list the file headers; known fields show "
+            "an English gloss in parentheses (e.g. jaciment (site)). "
+            "Operative columns (material, nivell, quadre, …) are recovered "
+            "automatically by synonym — there is no separate Group column. "
+            "After load, Group → Field defaults to material (empty → (empty)). "
+            "Arbitrary names (e.g. Patufet → G_orientacio) must be mapped here.\n\n"
             "Column layouts (per row):\n"
             "1. P1 only — point only; no vector. X/Y required; missing Z defaults to 0\n"
             "2. P1 + P2 (no P3) — vector P1→P2; converted to midpoint (point) + P2→P3 "
@@ -677,7 +718,8 @@ class ImportCsvDialog(QDialog):
         form.addRow("P3 X", self.cmb_p3x)
         form.addRow("P3 Y", self.cmb_p3y)
         form.addRow("P3 Z", self.cmb_p3z)
-        form.addRow("Group", self.cmb_g)
+        form.addRow(A10.role_row_label("G_orientacio"), self.cmb_orient)
+        form.addRow(A10.role_row_label("G_pendent"), self.cmb_pendent)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -847,14 +889,8 @@ class ImportCsvDialog(QDialog):
         self._fill_optional(self.cmb_p3x, headers, P3X_HINTS)
         self._fill_optional(self.cmb_p3y, headers, P3Y_HINTS)
         self._fill_optional(self.cmb_p3z, headers, P3Z_HINTS)
-        self.cmb_g.clear()
-        self.cmb_g.addItem("(none)", "")
-        for h in headers:
-            self.cmb_g.addItem(h, h)
-        g = _guess(headers, G_HINTS)
-        idx = self.cmb_g.findText(g)
-        if idx >= 0:
-            self.cmb_g.setCurrentIndex(idx)
+        self._fill_optional(self.cmb_orient, headers, G_ORIENT_HINTS)
+        self._fill_optional(self.cmb_pendent, headers, G_PENDENT_HINTS)
         self._data_ok = True
 
     def _fill_optional(self, cmb, headers, hints):
@@ -862,7 +898,7 @@ class ImportCsvDialog(QDialog):
         cmb.clear()
         cmb.addItem("(none)", "")
         for h in headers:
-            cmb.addItem(h, h)
+            cmb.addItem(A10.combo_label(h), h)
         found = _guess_optional(headers, hints)
         if found:
             idx = cmb.findData(found)
@@ -927,5 +963,6 @@ class ImportCsvDialog(QDialog):
             "p3x": self.cmb_p3x.currentData() or "",
             "p3y": self.cmb_p3y.currentData() or "",
             "p3z": self.cmb_p3z.currentData() or "",
-            "group": self.cmb_g.currentData() or "",
+            "orient": self.cmb_orient.currentData() or "",
+            "pendent": self.cmb_pendent.currentData() or "",
         }
