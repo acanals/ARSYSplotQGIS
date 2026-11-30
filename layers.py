@@ -985,7 +985,7 @@ def unique_groups(layer, field='group'):
         return []
     try:
         values = layer.dataProvider().uniqueValues(idx)
-    except Exception:
+    except (AttributeError, RuntimeError, TypeError, ValueError):
         values = layer.uniqueValues(idx)
     out = []
     seen = set()
@@ -1345,7 +1345,7 @@ def _place_marker_at_end(ml):
         try:
             from qgis.core import Qgis
             last = Qgis.MarkerLinePlacement.LastVertex
-        except Exception:
+        except (ImportError, AttributeError):
             return
     if hasattr(ml, 'setPlacements'):
         with suppress(AttributeError, RuntimeError, TypeError, ValueError):
@@ -1459,7 +1459,7 @@ def _arrow_symbol_layer(color, width, head, on_opaque_box=False):
     """
     try:
         from qgis.core import QgsArrowSymbolLayer, QgsFillSymbol
-    except Exception:
+    except (ImportError, AttributeError):
         return None
     props = {
         'arrow_width': '%.4g' % width,
@@ -2274,7 +2274,7 @@ def feature_extent(layer):
     rect = None
     try:
         feats = layer.getFeatures()
-    except Exception:
+    except (AttributeError, RuntimeError, TypeError, ValueError):
         return None
     for feat in feats:
         geom = feat.geometry()
@@ -2303,7 +2303,7 @@ def _pad_rect(rect, fraction=0.03, min_pad=0.08, max_pad=0.35):
     out = QgsRectangle(rect)
     try:
         out.grow(pad)
-    except Exception:
+    except (AttributeError, RuntimeError, TypeError, ValueError):
         out = QgsRectangle(
             rect.xMinimum() - pad, rect.yMinimum() - pad,
             rect.xMaximum() + pad, rect.yMaximum() + pad,

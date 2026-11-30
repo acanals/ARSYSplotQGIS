@@ -1030,7 +1030,7 @@ class AxesGridOverlay(QWidget):
         try:
             w = float(canvas.width())
             h = float(canvas.height())
-        except Exception:
+        except (AttributeError, RuntimeError, TypeError, ValueError):
             return False
         xform = canvas.getCoordinateTransform()
         if xform is None or w < 8 or h < 8:
@@ -1202,7 +1202,7 @@ class AxesGridOverlay(QWidget):
             xform = self.canvas.getCoordinateTransform()
             scr = xform.transform(QgsPointXY(float(xy[0]), float(xy[1])))
             return float(scr.x()), float(scr.y())
-        except Exception:
+        except (AttributeError, RuntimeError, TypeError, ValueError):
             return None
 
     def _profile_screen_to_map(self, px, py):
@@ -1212,7 +1212,7 @@ class AxesGridOverlay(QWidget):
             xform = self.canvas.getCoordinateTransform()
             pt = xform.toMapCoordinates(int(round(px)), int(round(py)))
             return float(pt.x()), float(pt.y())
-        except Exception:
+        except (AttributeError, RuntimeError, TypeError, ValueError):
             return None
 
     def _hit_profile_endpoint(self, px, py):
@@ -1468,7 +1468,7 @@ class AxesGridOverlay(QWidget):
         seen_labels = set()
         try:
             cats = renderer.categories()
-        except Exception:
+        except (AttributeError, RuntimeError, TypeError, ValueError):
             return [], heading
         for cat in cats:
             label = (cat.label() or '').strip()
@@ -1506,7 +1506,7 @@ class AxesGridOverlay(QWidget):
             if idx >= 0:
                 try:
                     present = set(group_label(v) for v in layer.uniqueValues(idx))
-                except Exception:
+                except (AttributeError, RuntimeError, TypeError, ValueError):
                     present = None
                 if present is not None:
                     rows = [r for r in rows if r[1] in present]
@@ -1588,7 +1588,7 @@ class AxesGridOverlay(QWidget):
         try:
             painter = QPainter(self)
             self._paint_axes(painter)
-        except Exception:
+        except (AttributeError, RuntimeError, TypeError, ValueError):
             return
 
     def paint_onto(self, painter):
@@ -1751,7 +1751,7 @@ class AxesGridOverlay(QWidget):
             # Follow the map canvas (dark / light UI theme).
             try:
                 margin = QColor(canvas.canvasColor())
-            except Exception:
+            except (AttributeError, RuntimeError, TypeError, ValueError):
                 margin = QColor(SCREEN_BG)
             if is_light_color(margin):
                 grid, axis, label, title = (
@@ -1875,7 +1875,7 @@ class AxesGridOverlay(QWidget):
         try:
             s0 = xform.transform(QgsPointXY(pa[0], pa[1]))
             cx0, cy0 = float(s0.x()), float(s0.y())
-        except Exception:
+        except (AttributeError, RuntimeError, TypeError, ValueError):
             return
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.setClipRect(QRectF(left, top, right - left, bottom - top))
@@ -1888,7 +1888,7 @@ class AxesGridOverlay(QWidget):
             try:
                 s1 = xform.transform(QgsPointXY(end[0], end[1]))
                 cx1, cy1 = float(s1.x()), float(s1.y())
-            except Exception:
+            except (AttributeError, RuntimeError, TypeError, ValueError):
                 cx1 = cy1 = None
             if cx1 is not None:
                 lw = 3.2 if pb is not None else 2.4
@@ -1973,7 +1973,7 @@ class AxesGridOverlay(QWidget):
                 try:
                     scr = xform.transform(QgsPointXY(mx, my))
                     pts.append(QPointF(float(scr.x()), float(scr.y())))
-                except Exception:
+                except (AttributeError, RuntimeError, TypeError, ValueError):
                     pts = []
                     break
             if len(pts) >= 3:
@@ -2003,7 +2003,7 @@ class AxesGridOverlay(QWidget):
         try:
             scr = xform.transform(QgsPointXY(xy[0], xy[1]))
             cx, cy = float(scr.x()), float(scr.y())
-        except Exception:
+        except (AttributeError, RuntimeError, TypeError, ValueError):
             return
         r = 6.0
         brush = fill if fill is not None else QColor(30, 160, 60, 240)
@@ -2031,7 +2031,7 @@ class AxesGridOverlay(QWidget):
         try:
             scr = xform.transform(QgsPointXY(xy[0], xy[1]))
             cx, cy = float(scr.x()), float(scr.y())
-        except Exception:
+        except (AttributeError, RuntimeError, TypeError, ValueError):
             return
         if cx < left - 40 or cx > right + 40 or cy < top - 40 or cy > bottom + 40:
             return
@@ -2060,7 +2060,7 @@ class AxesGridOverlay(QWidget):
         try:
             scr = xform.transform(QgsPointXY(xy[0], xy[1]))
             cx, cy = float(scr.x()), float(scr.y())
-        except Exception:
+        except (AttributeError, RuntimeError, TypeError, ValueError):
             return
         if cx < left - 40 or cx > right + 40 or cy < top - 40 or cy > bottom + 40:
             return
@@ -2079,7 +2079,7 @@ class AxesGridOverlay(QWidget):
         else:
             try:
                 bg = QColor(self.canvas.canvasColor())
-            except Exception:
+            except (AttributeError, RuntimeError, TypeError, ValueError):
                 bg = QColor(SCREEN_BG)
             if is_light_color(bg):
                 ink, heading = LABEL_LIGHT, TITLE_LIGHT

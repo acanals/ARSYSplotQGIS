@@ -1,10 +1,10 @@
-# -*- coding: utf-8 -*-
 """Lite-style workspace: plan / longitudinal / transversal + filters."""
 
-from contextlib import contextmanager, suppress
 import csv
 import math
 import os
+import re
+from contextlib import contextmanager, suppress
 
 from qgis.core import (
     QgsMapRendererCustomPainterJob,
@@ -41,14 +41,14 @@ from qgis.PyQt.QtWidgets import (
     QFileDialog,
     QFrame,
     QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
     QHeaderView,
+    QLabel,
     QLayout,
     QLineEdit,
     QMainWindow,
     QMenu,
-    QGroupBox,
-    QHBoxLayout,
-    QLabel,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -64,18 +64,16 @@ from qgis.PyQt.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-import re
 
 from . import density as D
 from . import export_dialog as E
-from . import importer
+from . import importer, view3d
 from . import layers as L
 from . import profile as P
 from . import quadre_grid as QG
 from . import refits as R
 from . import settings_store as SStore
 from . import style_file as SF
-from . import view3d
 from .colors_util import css_hex, pick_measure_stroke
 
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -167,8 +165,8 @@ def tooltip_css():
     """High-contrast QToolTip chrome (must be included in local widget sheets)."""
     tip = tooltip_palette()
     return (
-        "QToolTip { background-color:%(bg)s; color:%(ink)s; border:1px solid %(border)s;"
-        "  padding:6px 9px; font-size:11px; }" % tip
+        "QToolTip {{ background-color:{bg}; color:{ink}; border:1px solid {border};"
+        "  padding:6px 9px; font-size:11px; }}".format(**tip)
     )
 
 
@@ -202,16 +200,16 @@ def _retint_html_tooltips(root, ink=None, bg=None):
         for old in known_ink:
             if old.lower() == ink.lower():
                 continue
-            updated = updated.replace("color:%s" % old, "color:%s" % ink)
-            updated = updated.replace("color: %s" % old, "color:%s" % ink)
+            updated = updated.replace(f"color:{old}", f"color:{ink}")
+            updated = updated.replace(f"color: {old}", f"color:{ink}")
         for old in known_bg:
             if old.lower() == bg.lower():
                 continue
             updated = updated.replace(
-                "background-color:%s" % old, "background-color:%s" % bg
+                f"background-color:{old}", f"background-color:{bg}"
             )
             updated = updated.replace(
-                "background-color: %s" % old, "background-color:%s" % bg
+                f"background-color: {old}", f"background-color:{bg}"
             )
         if updated != tip_html:
             with suppress(AttributeError, RuntimeError, TypeError, ValueError):
@@ -403,7 +401,7 @@ def _qgis_busy(text="ARSYSplotQGIS working"):
             QApplication.processEvents()
             yield
     finally:
-        task = None
+        del task
         QApplication.processEvents()
 
 
@@ -420,9 +418,9 @@ def _tune_auto_btn(btn):
 
 def _spin_line_css():
     return (
-        "QLineEdit { font-size:11px; padding:0px; border:none;"
-        "  background:%(btn)s; color:%(ink)s; selection-background-color:%(accent)s; }"
-    ) % UI_THEME
+        "QLineEdit {{ font-size:11px; padding:0px; border:none;"
+        "  background:{btn}; color:{ink}; selection-background-color:{accent}; }}"
+    ).format(**UI_THEME)
 
 
 _CLIP_SPIN_BTN = 14  # px; must match #arsysClipSpin::up/down-button width
@@ -433,37 +431,38 @@ def _clip_spin_css():
     t = UI_THEME
     spin_up = os.path.join(ICONS_DIR, "spin_up.svg").replace("\\", "/")
     spin_down = os.path.join(ICONS_DIR, "spin_down.svg").replace("\\", "/")
-    return (
-        "QDoubleSpinBox#arsysClipSpin {"
-        "  background:%(btn)s; color:%(ink)s;"
-        "  border:1px solid %(btn_border)s;"
-        "  padding:1px %(btn_w)dpx 1px 3px;"
-        "  min-height:24px; }"
-        "QDoubleSpinBox#arsysClipSpin QLineEdit {"
-        "  border:none; padding:0px; margin:0px;"
-        "  background:%(btn)s; color:%(ink)s;"
-        "  selection-background-color:%(accent)s; }"
-        "QDoubleSpinBox#arsysClipSpin::up-button,"
-        "QDoubleSpinBox#arsysClipSpin::down-button {"
-        "  subcontrol-origin: border; width:%(btn_w)dpx;"
-        "  background:%(spin_btn)s; border:none; }"
-        "QDoubleSpinBox#arsysClipSpin::up-button {"
-        "  subcontrol-position: top right; }"
-        "QDoubleSpinBox#arsysClipSpin::down-button {"
-        "  subcontrol-position: bottom right; }"
-        "QDoubleSpinBox#arsysClipSpin::up-button:hover,"
-        "QDoubleSpinBox#arsysClipSpin::down-button:hover {"
-        "  background:%(accent)s; }"
-        "QDoubleSpinBox#arsysClipSpin::up-arrow {"
-        '  image: url("%(spin_up)s"); width:8px; height:5px; }'
-        "QDoubleSpinBox#arsysClipSpin::down-arrow {"
-        '  image: url("%(spin_down)s"); width:8px; height:5px; }'
-    ) % dict(
+    ctx = dict(
         t,
         btn_w=_CLIP_SPIN_BTN,
         spin_up=spin_up,
         spin_down=spin_down,
     )
+    return (
+        "QDoubleSpinBox#arsysClipSpin {{"
+        "  background:{btn}; color:{ink};"
+        "  border:1px solid {btn_border};"
+        "  padding:1px {btn_w}px 1px 3px;"
+        "  min-height:24px; }}"
+        "QDoubleSpinBox#arsysClipSpin QLineEdit {{"
+        "  border:none; padding:0px; margin:0px;"
+        "  background:{btn}; color:{ink};"
+        "  selection-background-color:{accent}; }}"
+        "QDoubleSpinBox#arsysClipSpin::up-button,"
+        "QDoubleSpinBox#arsysClipSpin::down-button {{"
+        "  subcontrol-origin: border; width:{btn_w}px;"
+        "  background:{spin_btn}; border:none; }}"
+        "QDoubleSpinBox#arsysClipSpin::up-button {{"
+        "  subcontrol-position: top right; }}"
+        "QDoubleSpinBox#arsysClipSpin::down-button {{"
+        "  subcontrol-position: bottom right; }}"
+        "QDoubleSpinBox#arsysClipSpin::up-button:hover,"
+        "QDoubleSpinBox#arsysClipSpin::down-button:hover {{"
+        "  background:{accent}; }}"
+        "QDoubleSpinBox#arsysClipSpin::up-arrow {{"
+        '  image: url("{spin_up}"); width:8px; height:5px; }}'
+        "QDoubleSpinBox#arsysClipSpin::down-arrow {{"
+        '  image: url("{spin_down}"); width:8px; height:5px; }}'
+    ).format(**ctx)
 
 
 def _fit_clip_spin_width(spn):
@@ -612,8 +611,8 @@ def _point_info_cell_text(value):
         if math.isnan(value):
             return "—"
         if abs(value) >= 1000 or (abs(value) > 0 and abs(value) < 0.001):
-            return "%.4g" % value
-        text = ("%.4f" % value).rstrip("0").rstrip(".")
+            return f"{value:.4g}"
+        text = f"{value:.4f}".rstrip("0").rstrip(".")
         return text or "0"
     text = str(value).strip()
     return text if text else "—"
@@ -697,16 +696,16 @@ class PointInfoCard(QFrame):
         self._lab.setPalette(pal)
         # Local sheet beats the dock-wide `QWidget { color/background }` rule.
         self.setStyleSheet(
-            "QFrame#arsysPointInfo {"
-            "  background-color:%(bg)s; color:%(ink)s;"
-            "  border:1px solid %(border)s; border-radius:8px;"
-            "}" % {"bg": bg, "ink": ink, "border": border}
+            f"QFrame#arsysPointInfo {{"
+            f"  background-color:{bg}; color:{ink};"
+            f"  border:1px solid {border}; border-radius:8px;"
+            f"}}"
         )
         self._lab.setStyleSheet(
-            "QLabel#arsysPiBody {"
-            "  background-color:transparent; color:%(ink)s; border:none;"
-            "  font-size:12px; padding:0;"
-            "}" % {"ink": ink}
+            f"QLabel#arsysPiBody {{"
+            f"  background-color:transparent; color:{ink}; border:none;"
+            f"  font-size:12px; padding:0;"
+            f"}}"
         )
         if getattr(self, "_refit_summary", None):
             name, n_nodes, points_text = self._refit_summary
@@ -725,21 +724,12 @@ class PointInfoCard(QFrame):
     def _kv_cells(key, value, muted, ink, *, key_w=72, gap=10, after=0):
         """Label (right) + value (left), fixed key width so columns line up."""
         return (
-            '<td style="color:%(muted)s;padding:4px %(gap)dpx 4px 0;'
-            "text-align:right;vertical-align:top;white-space:nowrap;"
-            'width:%(key_w)dpx;min-width:%(key_w)dpx;">%(key)s</td>'
-            '<td style="color:%(ink)s;padding:4px %(after)dpx 4px 0;'
-            'vertical-align:top;font-family:monospace;white-space:nowrap;">'
-            "%(val)s</td>"
-            % {
-                "muted": muted,
-                "ink": ink,
-                "gap": gap,
-                "after": after,
-                "key_w": key_w,
-                "key": _point_info_escape(key),
-                "val": _point_info_escape(_point_info_cell_text(value)),
-            }
+            f'<td style="color:{muted};padding:4px {gap}px 4px 0;'
+            f'text-align:right;vertical-align:top;white-space:nowrap;'
+            f'width:{key_w}px;min-width:{key_w}px;">{_point_info_escape(key)}</td>'
+            f'<td style="color:{ink};padding:4px {after}px 4px 0;'
+            f'vertical-align:top;font-family:monospace;white-space:nowrap;">'
+            f'{_point_info_escape(_point_info_cell_text(value))}</td>'
         )
 
     def set_rows(self, pairs, two_columns=False):
@@ -772,19 +762,18 @@ class PointInfoCard(QFrame):
                     right = self._kv_cells(
                         k2, v2, muted, ink, key_w=key_w, gap=8, after=0
                     )
-                rows.append("<tr>%s%s</tr>" % (left, right))
+                rows.append(f"<tr>{left}{right}</tr>")
             max_w = 560
         else:
             for key, value in self._pairs:
                 rows.append(
-                    "<tr>%s</tr>"
-                    % self._kv_cells(key, value, muted, ink, key_w=key_w, gap=8)
+                    f"<tr>{self._kv_cells(key, value, muted, ink, key_w=key_w, gap=8)}</tr>"
                 )
             max_w = 320
         self._lab.setText(
             '<table cellspacing="0" cellpadding="0" style="background:transparent;'
-            'color:%s;border-collapse:collapse;font-size:12px;line-height:1.35;">'
-            "%s</table>" % (ink, "".join(rows))
+            'color:{};border-collapse:collapse;font-size:12px;line-height:1.35;">'
+            "{}</table>".format(ink, "".join(rows))
         )
         self.setMaximumWidth(max_w)
         self.setMaximumHeight(16777215)
@@ -807,7 +796,7 @@ class PointInfoCard(QFrame):
             for tok in chunk.split(";"):
                 tok = tok.strip()
                 if tok:
-                    pts.append("[%s]" % tok)
+                    pts.append(f"[{tok}]")
             if pts:
                 branches.append(" ".join(pts))
         return " / ".join(branches) if branches else "—"
@@ -829,25 +818,18 @@ class PointInfoCard(QFrame):
         max_w = 420
         self._lab.setWordWrap(True)
         self._lab.setText(
-            '<div style="color:%(ink)s;font-size:12px;line-height:1.4;">'
-            '<div style="font-weight:700;font-size:13px;margin:0 0 6px 0;">'
-            "%(title)s</div>"
-            '<div style="color:%(muted)s;margin:0 0 6px 0;">'
+            f'<div style="color:{ink};font-size:12px;line-height:1.4;">'
+            f'<div style="font-weight:700;font-size:13px;margin:0 0 6px 0;">'
+            f"{title}</div>"
+            f'<div style="color:{muted};margin:0 0 6px 0;">'
             "n&nbsp;=&nbsp;"
-            '<span style="color:%(ink)s;font-family:monospace;">%(n)s</span>'
+            f'<span style="color:{ink};font-family:monospace;">{n_txt}</span>'
             "</div>"
-            '<div style="color:%(muted)s;margin:0 0 2px 0;">points</div>'
-            '<div style="color:%(ink)s;font-family:monospace;font-size:11px;'
+            f'<div style="color:{muted};margin:0 0 2px 0;">points</div>'
+            f'<div style="color:{ink};font-family:monospace;font-size:11px;'
             'white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;">'
-            "%(pts)s</div>"
+            f"{pts}</div>"
             "</div>"
-            % {
-                "ink": ink,
-                "muted": muted,
-                "title": title,
-                "n": n_txt,
-                "pts": pts,
-            }
         )
         self.setMaximumWidth(max_w)
         self.setMaximumHeight(16777215)
@@ -873,7 +855,7 @@ class PointInfoCard(QFrame):
             y = float(local_y) - h - 16.0
         x = max(pad, min(x, sw - w - pad))
         y = max(pad, min(y, sh - h - pad))
-        self.move(int(round(x)), int(round(y)))
+        self.move(round(x), round(y))
         self.raise_()
         self.show()
 
@@ -962,8 +944,8 @@ class DensityScaleBar(QWidget):
         sw = bar.width() / float(max(n, 1))
         p.setPen(Qt.PenStyle.NoPen)
         for i, c in enumerate(self._colors):
-            x0 = bar.x() + int(round(i * sw))
-            x1 = bar.x() + int(round((i + 1) * sw))
+            x0 = bar.x() + round(i * sw)
+            x1 = bar.x() + round((i + 1) * sw)
             col = QColor(c)
             col.setAlpha(255)
             p.setBrush(QBrush(col))
@@ -980,7 +962,7 @@ class DensityScaleBar(QWidget):
             lab = D._legend_fmt(val)
             if not lab:
                 continue
-            cx = bar.x() + int(round(i * sw))
+            cx = bar.x() + round(i * sw)
             if i == 0:
                 align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
                 rect = QRect(cx, y_lab, max(36, int(sw)), lab_h)
@@ -1084,7 +1066,7 @@ def _suggest_export(title, ext="png"):
         keep.append(ch if ch.isalnum() or ch in "-_" else "_")
     name = "".join(keep).strip("_") or "view"
     ext = str(ext or "png").lstrip(".").lower() or "png"
-    return "%s.%s" % (name, ext)
+    return f"{name}.{ext}"
 
 
 def _suggest_png(title):
@@ -1127,7 +1109,7 @@ class DualRangeBar(QWidget):
     def _x_to_t(self, x):
         w = max(self.width() - 2 * self.PAD, 1)
         t = (float(x) - self.PAD) / w * 1000.0
-        return max(0, min(1000, int(round(t))))
+        return max(0, min(1000, round(t)))
 
     def paintEvent(self, _event):
         p = QPainter(self)
@@ -1140,8 +1122,8 @@ class DualRangeBar(QWidget):
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(t["groove"]))
         p.drawRoundedRect(QRect(x0, gy, max(x1 - x0, 1), 6), 3, 3)
-        xa = int(round(self._t_to_x(self._a)))
-        xb = int(round(self._t_to_x(self._b)))
+        xa = round(self._t_to_x(self._a))
+        xb = round(self._t_to_x(self._b))
         p.setBrush(QColor(t["accent"]))
         p.drawRoundedRect(QRect(xa, gy, max(xb - xa, 2), 6), 3, 3)
         p.setPen(QPen(QColor(t["handle_rim"]), 1))
@@ -1198,7 +1180,7 @@ class RangeSliders(QWidget):
         self.apply_theme()
         self.setToolTip(
             L.html_tooltip(
-                "Keep objects on **%s** in this range." % axis.upper(),
+                f"Keep objects on **{axis.upper()}** in this range.",
                 "Unit: **metres (m)**, layer coordinates.",
             )
         )
@@ -1206,9 +1188,9 @@ class RangeSliders(QWidget):
     def apply_theme(self):
         ink = UI_THEME["ink"]
         self.setStyleSheet(TOOLTIP_CSS)
-        self._axis_lab.setStyleSheet("color:%s;font-weight:700;" % ink)
-        self.v0.setStyleSheet("color:%s;" % ink)
-        self.v1.setStyleSheet("color:%s;" % ink)
+        self._axis_lab.setStyleSheet(f"color:{ink};font-weight:700;")
+        self.v0.setStyleSheet(f"color:{ink};")
+        self.v1.setStyleSheet(f"color:{ink};")
         self.bar.update()
 
     def set_bounds(self, lo, hi):
@@ -1234,8 +1216,8 @@ class RangeSliders(QWidget):
         b = max(self._lo, min(self._hi, float(b)))
         if a > b:
             a, b = b, a
-        t0 = int(round((a - self._lo) / span * 1000.0))
-        t1 = int(round((b - self._lo) / span * 1000.0))
+        t0 = round((a - self._lo) / span * 1000.0)
+        t1 = round((b - self._lo) / span * 1000.0)
         t0 = max(0, min(1000, t0))
         t1 = max(0, min(1000, t1))
         self._block = True
@@ -1260,8 +1242,8 @@ class RangeSliders(QWidget):
 
     def _sync_labels(self):
         a, b = self.values()
-        self.v0.setText("%.3f m" % a)
-        self.v1.setText("%.3f m" % b)
+        self.v0.setText(f"{a:.3f} m")
+        self.v1.setText(f"{b:.3f} m")
 
 
 class PlotCanvas(QgsMapCanvas):
@@ -1359,7 +1341,7 @@ class PlotCanvas(QgsMapCanvas):
         icx, icy, w, h, inner_w, inner_h = self._axis_frame_px()
         try:
             mupp = float(self.mapUnitsPerPixel())
-        except Exception:
+        except (AttributeError, RuntimeError, TypeError, ValueError):
             mupp = 0.0
         if mupp <= 0:
             mupp = ext.width() / float(max(w, 1))
@@ -1377,7 +1359,7 @@ class PlotCanvas(QgsMapCanvas):
         xform = self.getCoordinateTransform()
         if xform is None:
             return
-        anchor = xform.toMapCoordinates(int(round(icx)), int(round(icy)))
+        anchor = xform.toMapCoordinates(round(icx), round(icy))
         self._user_view = True
         self._fitting = True
         try:
@@ -1395,7 +1377,7 @@ class PlotCanvas(QgsMapCanvas):
                 )
             xform2 = self.getCoordinateTransform()
             if xform2 is not None:
-                now = xform2.toMapCoordinates(int(round(icx)), int(round(icy)))
+                now = xform2.toMapCoordinates(round(icx), round(icy))
                 dx = now.x() - anchor.x()
                 dy = now.y() - anchor.y()
                 if abs(dx) > 1e-9 or abs(dy) > 1e-9:
@@ -1444,7 +1426,7 @@ class PlotCanvas(QgsMapCanvas):
             return
         try:
             mupp = float(self.mapUnitsPerPixel())
-        except Exception:
+        except (AttributeError, RuntimeError, TypeError, ValueError):
             mupp = 0.0
         if mupp <= 0:
             return
@@ -1642,9 +1624,9 @@ class PlotPane(QWidget):
         ink = t.get("ink", "#1a1816" if light else "#fff5e6")
         self.canvas.setCanvasColor(QColor(t["canvas"]))
         self._title_lab.setStyleSheet(
-            "color:%s;font-size:11px;letter-spacing:0.04em;" % t["muted"]
+            "color:{};font-size:11px;letter-spacing:0.04em;".format(t["muted"])
         )
-        self.setStyleSheet("background:%s; %s" % (t["panel"], TOOLTIP_CSS))
+        self.setStyleSheet("background:{}; {}".format(t["panel"], TOOLTIP_CSS))
         css = _pane_icon_btn_css(light)
         for btn in (
             getattr(self, "btn_export", None),
@@ -1755,7 +1737,7 @@ class PlotPane(QWidget):
             img = self._render_export(opts)
             ok = bool(img is not None and not img.isNull() and img.save(path, "PNG"))
         if not ok:
-            QMessageBox.warning(self, "Export", "Could not write %s" % path)
+            QMessageBox.warning(self, "Export", f"Could not write {path}")
             return
         win = self.window()
         iface = getattr(win, "iface", None)
@@ -1763,7 +1745,7 @@ class PlotPane(QWidget):
             iface = getattr(win.parent(), "iface", None) if win.parent() else None
         if iface is not None:
             iface.messageBar().pushInfo(
-                "ARSYSplotQGIS", "Saved %s" % os.path.basename(path)
+                "ARSYSplotQGIS", f"Saved {os.path.basename(path)}"
             )
 
     def _export_world_rect(self):
@@ -1890,8 +1872,8 @@ class PlotPane(QWidget):
         inner_w_mm = drawn_w
         inner_h_mm = drawn_h
 
-        plot_w = max(1, int(round(E.mm_to_px(inner_w_mm, dpi))))
-        plot_h = max(1, int(round(E.mm_to_px(inner_h_mm, dpi))))
+        plot_w = max(1, round(E.mm_to_px(inner_w_mm, dpi)))
+        plot_h = max(1, round(E.mm_to_px(inner_h_mm, dpi)))
         legend_plan = None
         if show_groups:
             legend_plan = paper_legend_plan(
@@ -1945,8 +1927,8 @@ class PlotPane(QWidget):
             drawn_h = data_h * mm_per_m
             inner_w_mm = drawn_w
             inner_h_mm = drawn_h
-            plot_w = max(1, int(round(E.mm_to_px(inner_w_mm, dpi))))
-            plot_h = max(1, int(round(E.mm_to_px(inner_h_mm, dpi))))
+            plot_w = max(1, round(E.mm_to_px(inner_w_mm, dpi)))
+            plot_h = max(1, round(E.mm_to_px(inner_h_mm, dpi)))
             if show_groups:
                 legend_plan = paper_legend_plan(
                     groups,
@@ -1969,12 +1951,12 @@ class PlotPane(QWidget):
         free_h = max(0.0, avail_h - inner_h_mm)
         left_mm = lay["left"] + free_w * 0.5
         top_mm = lay["top"] + free_h * 0.5
-        left = int(round(E.mm_to_px(left_mm, dpi)))
-        top = int(round(E.mm_to_px(top_mm, dpi)))
+        left = round(E.mm_to_px(left_mm, dpi))
+        top = round(E.mm_to_px(top_mm, dpi))
         right = left + plot_w
         bottom = top + plot_h
-        out_w = max(1, int(round(E.mm_to_px(paper_w_mm, dpi))))
-        out_h = max(1, int(round(E.mm_to_px(paper_h_mm, dpi))))
+        out_w = max(1, round(E.mm_to_px(paper_w_mm, dpi)))
+        out_h = max(1, round(E.mm_to_px(paper_h_mm, dpi)))
 
         return {
             "paper_bg": paper_bg,
@@ -2193,7 +2175,7 @@ class PlotPane(QWidget):
                 job = QgsMapRendererCustomPainterJob(settings, painter)
                 job.start()
                 job.waitForFinished()
-            except Exception:
+            except (AttributeError, RuntimeError, TypeError, ValueError):
                 self.canvas.render(painter)
             painter.restore()
 
@@ -2240,7 +2222,7 @@ class PlotPane(QWidget):
                         int(E.mm_to_px(5, dpi)),
                     ),
                     Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                    "1∶%d" % int(scale_n),
+                    f"1∶{int(scale_n)}",
                 )
             # Page footer (Lite parity).
             with suppress(AttributeError, RuntimeError, TypeError, ValueError):
@@ -2256,14 +2238,12 @@ class PlotPane(QWidget):
                             AttributeError, RuntimeError, TypeError, ValueError
                         ):
                             n_pts = int(dock.source.featureCount())
-                foot = "Made by ArcheSystem — ARSYSplotQGIS · %s · %s %s · 1∶%d" % (
-                    view,
-                    paper,
-                    orient,
-                    int(scale_n),
+                foot = (
+                    f"Made by ArcheSystem — ARSYSplotQGIS · {view} · "
+                    f"{paper} {orient} · 1∶{int(scale_n)}"
                 )
                 if n_pts:
-                    foot += " · %d pts" % n_pts
+                    foot += f" · {n_pts} pts"
                 font = QFont()
                 font.setPixelSize(E.pt_to_px(6, dpi))
                 painter.setFont(font)
@@ -2366,7 +2346,7 @@ class PlotPane(QWidget):
         with suppress(AttributeError, RuntimeError, TypeError, ValueError):
             gen.setResolution(int(layout["dpi"]))
         with suppress(AttributeError, RuntimeError, TypeError, ValueError):
-            gen.setTitle((opts.get("title") or self.title or "ARSYSplotQGIS"))
+            gen.setTitle(opts.get("title") or self.title or "ARSYSplotQGIS")
         painter = QPainter(gen)
         try:
             self._paint_export(painter, layout, opts)
@@ -2396,7 +2376,7 @@ class PlotPane(QWidget):
         crs_layer = None
         for lyr in layers:
             prop = str(lyr.customProperty("arsysplotqgis") or "")
-            if prop.startswith("refits") or prop.startswith("size"):
+            if prop.startswith(("refits", "size")):
                 continue
             crs_layer = lyr
             break
@@ -2428,7 +2408,7 @@ class ZoomWindow(QMainWindow):
         self._dock = parent
         self._group_btns = {}
         self._syncing = False
-        self.setWindowTitle("ARSYSplotQGIS · Zoom · %s" % pane.title)
+        self.setWindowTitle(f"ARSYSplotQGIS · Zoom · {pane.title}")
         self.setWindowFlag(Qt.WindowType.Window, True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.resize(1100, 800)
@@ -2644,8 +2624,8 @@ class ZoomWindow(QMainWindow):
         light = t.get("name") == "light"
         ink = t.get("ink", "#1a1816" if light else "#fff5e6")
         self.setStyleSheet(
-            "QMainWindow { background:%(bg)s; }"
-            "QWidget { background:%(bg)s; color:%(ink)s; }" % t + TOOLTIP_CSS
+            "QMainWindow {{ background:{bg}; }}"
+            "QWidget {{ background:{bg}; color:{ink}; }}".format(**t) + TOOLTIP_CSS
         )
         for lab in (
             getattr(self, "_lbl_size_title", None),
@@ -2653,12 +2633,12 @@ class ZoomWindow(QMainWindow):
             getattr(self, "_lbl_model", None),
         ):
             if lab is not None:
-                lab.setStyleSheet("color:%s;" % ink)
+                lab.setStyleSheet(f"color:{ink};")
         lab_c = getattr(self, "lbl_coords", None)
         if lab_c is not None:
             muted = t.get("muted") or ink
             lab_c.setStyleSheet(
-                "color:%s; font-family:monospace; font-size:11px;" % muted
+                f"color:{muted}; font-family:monospace; font-size:11px;"
             )
         css = _pane_icon_btn_css(light)
         for btn in (
@@ -2783,12 +2763,12 @@ class ZoomWindow(QMainWindow):
         try:
             size = getattr(dock, "point_size", None)
             if size is not None:
-                slider = int(round(float(size) * 100.0))
+                slider = round(float(size) * 100.0)
                 slider = max(0, min(1000, slider))
                 self.sld_size.blockSignals(True)
                 self.sld_size.setValue(slider)
                 self.sld_size.blockSignals(False)
-                self.lbl_size.setText("%.2f mm" % float(size))
+                self.lbl_size.setText(f"{float(size):.2f} mm")
             shape = getattr(dock, "point_shape", None)
             if shape is not None:
                 idx = self.cmb_point_shape.findData(shape)
@@ -2849,18 +2829,17 @@ class ZoomWindow(QMainWindow):
             tip = val
             sh = style_shapes.get(val)
             if sh:
-                tip = "%s · %s" % (val, sh)
+                tip = f"{val} · {sh}"
             btn.setToolTip(L.html_tooltip(tip))
             btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             color = colors.get(val, QColor("#888"))
             hexcol = css_hex(color)
             btn.setStyleSheet(
-                "QPushButton { background:%s; color:#fff; text-align:center;"
-                "  font-size:10px; padding:1px 6px; border-radius:3px;"
-                "  min-height:16px; max-height:18px; }"
-                "QPushButton:checked { background:%s; }"
-                "QPushButton:!checked { background:#5a554e; color:#c8c2b8; }"
-                % (hexcol, hexcol)
+                f"QPushButton {{ background:{hexcol}; color:#fff; text-align:center;"
+                f"  font-size:10px; padding:1px 6px; border-radius:3px;"
+                f"  min-height:16px; max-height:18px; }}"
+                f"QPushButton:checked {{ background:{hexcol}; }}"
+                f"QPushButton:!checked {{ background:#5a554e; color:#c8c2b8; }}"
             )
             btn.adjustSize()
             btn.toggled.connect(lambda _on, v=val: self._on_chip(v))
@@ -2890,17 +2869,16 @@ class ZoomWindow(QMainWindow):
             btn = QPushButton(label)
             btn.setCheckable(True)
             btn.setChecked(rid in vis)
-            btn.setToolTip(L.html_tooltip("Refit **%s** (id %d)" % (label, rid)))
+            btn.setToolTip(L.html_tooltip(f"Refit **{label}** (id {rid})"))
             btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             color = colors.get(str(rid), QColor("#888"))
             hexcol = css_hex(color)
             btn.setStyleSheet(
-                "QPushButton { background:%s; color:#fff; text-align:center;"
-                "  font-size:10px; padding:1px 6px; border-radius:3px;"
-                "  min-height:16px; max-height:18px; }"
-                "QPushButton:checked { background:%s; }"
-                "QPushButton:!checked { background:#5a554e; color:#c8c2b8; }"
-                % (hexcol, hexcol)
+                f"QPushButton {{ background:{hexcol}; color:#fff; text-align:center;"
+                f"  font-size:10px; padding:1px 6px; border-radius:3px;"
+                f"  min-height:16px; max-height:18px; }}"
+                f"QPushButton:checked {{ background:{hexcol}; }}"
+                f"QPushButton:!checked {{ background:#5a554e; color:#c8c2b8; }}"
             )
             btn.adjustSize()
             btn.toggled.connect(lambda _on, i=rid: self._on_refit_chip(i))
@@ -3099,7 +3077,7 @@ class ZoomWindow(QMainWindow):
     def _clone_view(self, source_canvas):
         try:
             ext = source_canvas.extent()
-        except Exception:
+        except (AttributeError, RuntimeError, TypeError, ValueError):
             return
         if ext is None or ext.isEmpty():
             if self._layer is not None:
@@ -3688,9 +3666,9 @@ class ARSYSDock(QMainWindow):
                 ps = 2.2
             self.point_size = ps
             self.sld_size.blockSignals(True)
-            self.sld_size.setValue(max(0, min(1000, int(round(ps * 100.0)))))
+            self.sld_size.setValue(max(0, min(1000, round(ps * 100.0))))
             self.sld_size.blockSignals(False)
-            self.lbl_size.setText("%.2f mm" % ps)
+            self.lbl_size.setText(f"{ps:.2f} mm")
 
         self._set_combo_data(getattr(self, "cmb_point_shape", None), ui.get("point_shape"))
         with suppress(AttributeError, RuntimeError, TypeError, ValueError):
@@ -3712,7 +3690,7 @@ class ARSYSDock(QMainWindow):
                 self.sld_arrow.setValue(int(ui["arrow_slider"]))
                 self.sld_arrow.blockSignals(False)
                 self.arrow_size = L.arrow_mm_from_slider(self.sld_arrow.value())
-                self.lbl_arrow.setText("%.2f mm" % self.arrow_size)
+                self.lbl_arrow.setText(f"{self.arrow_size:.2f} mm")
 
         self._set_switch("chk_vector_fixed", ui.get("vector_fixed", False))
         self.vector_fixed = bool(ui.get("vector_fixed", False))
@@ -3779,7 +3757,9 @@ class ARSYSDock(QMainWindow):
                 self.sld_dens_width.blockSignals(True)
                 self.sld_dens_width.setValue(int(ui["dens_width"]))
                 self.sld_dens_width.blockSignals(False)
-                self.lbl_dens_width.setText("%.2f mm" % (self.sld_dens_width.value() / 100.0))
+                self.lbl_dens_width.setText(
+                    f"{self.sld_dens_width.value() / 100.0:.2f} mm"
+                )
         self._load_custom_colors_to_buttons(
             ui.get("dens_custom_lo"), ui.get("dens_custom_hi"),
         )
@@ -3877,14 +3857,14 @@ class ARSYSDock(QMainWindow):
                         self.group_field = field
                         self._rebuild_group_buttons()
                 before = groups.get("before_none") or []
-                self._group_before_none = set(str(v) for v in before) or None
+                self._group_before_none = {str(v) for v in before} or None
                 active = groups.get("active")
                 if groups.get("none"):
                     if active:
-                        self._group_before_none = set(str(v) for v in active)
+                        self._group_before_none = {str(v) for v in active}
                     self._apply_group_visibility(set())
                 elif isinstance(active, list):
-                    want = set(str(v) for v in active)
+                    want = {str(v) for v in active}
                     if want:
                         self._apply_group_visibility(want)
                     else:
@@ -3915,7 +3895,7 @@ class ARSYSDock(QMainWindow):
                     vis = ref.get("visible")
                     self._load_refits_from_path(
                         rpath,
-                        visible=set(str(v) for v in vis) if isinstance(vis, list) else None,
+                        visible={str(v) for v in vis} if isinstance(vis, list) else None,
                         announce=False,
                     )
                 self._set_switch("chk_refits_on", ref.get("on", True))
@@ -3924,11 +3904,14 @@ class ARSYSDock(QMainWindow):
 
             # Size / grids that need enabled widgets after attach.
             if isinstance(ui, dict):
-                if ui.get("size") and getattr(self, "chk_size", None) is not None:
-                    if self.chk_size.isEnabled():
-                        self._set_switch("chk_size", True)
-                        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
-                            self._on_size_toggled(True)
+                if (
+                    ui.get("size")
+                    and getattr(self, "chk_size", None) is not None
+                    and self.chk_size.isEnabled()
+                ):
+                    self._set_switch("chk_size", True)
+                    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                        self._on_size_toggled(True)
                 if ui.get("size_transparent"):
                     self._set_switch("chk_size_transparent", True)
                 if ui.get("vector_fixed") and getattr(self, "chk_vector_fixed", None):
@@ -4010,7 +3993,7 @@ class ARSYSDock(QMainWindow):
         label = os.path.basename(path)
         sheet = mapping.get("sheet") or ""
         if sheet:
-            label = "%s · %s" % (label, sheet)
+            label = f"{label} · {sheet}"
         self._session_restore = dict(state)
         try:
             with _qgis_busy("ARSYSplotQGIS: loading last file"):
@@ -4031,17 +4014,17 @@ class ARSYSDock(QMainWindow):
                 )
                 self._remember_source(src.get("kind") or "import", mapping)
                 self._attach_source(layer, label)
-        except Exception as exc:
+        except (AttributeError, RuntimeError, TypeError, ValueError, OSError) as exc:
             self._session_restore = None
             QMessageBox.warning(self, "Last", str(exc))
             return
         session = self._session_restore
         self._session_restore = None
         self._apply_session_after_attach(session)
-        extra = " (%d rows skipped)" % skipped if skipped else ""
+        extra = f" ({skipped} rows skipped)" if skipped else ""
         self.iface.messageBar().pushInfo(
             "ARSYSplotQGIS",
-            "Loaded last file: %d points%s." % (layer.featureCount(), extra),
+            f"Loaded last file: {layer.featureCount()} points{extra}.",
         )
         self._save_plugin_state()
 
@@ -4218,16 +4201,16 @@ class ARSYSDock(QMainWindow):
         self._style_editable_controls()
         if getattr(self, "_lab_load", None) is not None:
             self._lab_load.setStyleSheet(
-                "#arsysLoadDataLabel { color:%s; background:transparent; border:none;"
-                "  padding:0; margin:0; }" % UI_THEME["ink"]
+                "#arsysLoadDataLabel {{ color:{}; background:transparent; border:none;"
+                "  padding:0; margin:0; }}".format(UI_THEME["ink"])
             )
         if getattr(self, "lbl_profile_status", None) is not None:
             self.lbl_profile_status.setStyleSheet(
-                "color:%s;" % UI_THEME.get("muted", "#8a8178")
+                "color:{};".format(UI_THEME.get("muted", "#8a8178"))
             )
         if getattr(self, "lbl_refits_file", None) is not None:
             self.lbl_refits_file.setStyleSheet(
-                "color:%s;" % UI_THEME.get("muted", "#8a8178")
+                "color:{};".format(UI_THEME.get("muted", "#8a8178"))
             )
         css = compact_btn_css()
         ink = UI_THEME.get("ink", "#fff5e6")
@@ -4282,9 +4265,9 @@ class ARSYSDock(QMainWindow):
         if getattr(self, "_filters_panel", None) is not None:
             t = UI_THEME
             self._filters_panel.setStyleSheet(
-                "background:%s; %s" % (t["panel"], TOOLTIP_CSS)
+                "background:{}; {}".format(t["panel"], TOOLTIP_CSS)
             )
-            self._filters_lab.setStyleSheet("color:%s;" % t["muted"])
+            self._filters_lab.setStyleSheet("color:{};".format(t["muted"]))
             self._style_coord_labels()
         if getattr(self, "_dens_scale", None) is not None:
             self._dens_scale.setStyleSheet(TOOLTIP_CSS)
@@ -4295,7 +4278,7 @@ class ARSYSDock(QMainWindow):
             getattr(self, "lbl_dens_c1", None),
         ):
             if lab is not None:
-                lab.setStyleSheet("color:%s;" % ink)
+                lab.setStyleSheet(f"color:{ink};")
         for rng in (
             getattr(self, "rng_x", None),
             getattr(self, "rng_y", None),
@@ -4716,7 +4699,7 @@ class ARSYSDock(QMainWindow):
         self.cmb_point_dpi = QComboBox()
         self.cmb_point_dpi.addItem("Auto", None)
         for dpi in (12, 18, 24, 36, 48, 72, 96, 120):
-            self.cmb_point_dpi.addItem("%d" % dpi, dpi)
+            self.cmb_point_dpi.addItem(f"{dpi}", dpi)
         self.cmb_point_dpi.setCurrentIndex(0)
         self.cmb_point_dpi.setMinimumWidth(72)
         self.cmb_point_dpi.setToolTip(
@@ -4807,7 +4790,7 @@ class ARSYSDock(QMainWindow):
         )
         self.sld_arrow.setToolTip(arrow_tip)
         self.sld_arrow.valueChanged.connect(self._on_arrow_size)
-        self.lbl_arrow = QLabel("%.2f mm" % L.ARROW_MM_DEFAULT)
+        self.lbl_arrow = QLabel(f"{L.ARROW_MM_DEFAULT:.2f} mm")
         self.lbl_arrow.setToolTip(arrow_tip)
         self.lbl_arrow.setMinimumWidth(52)
         arrow_row.addWidget(self.sld_arrow, 1)
@@ -5408,7 +5391,7 @@ class ARSYSDock(QMainWindow):
         )
         self.lbl_profile_status.setWordWrap(True)
         self.lbl_profile_status.setStyleSheet(
-            "color:%s;" % UI_THEME.get("muted", "#8a8178")
+            "color:{};".format(UI_THEME.get("muted", "#8a8178"))
         )
         pcol.addWidget(self.lbl_profile_status)
         pcol.addStretch(1)
@@ -5425,7 +5408,7 @@ class ARSYSDock(QMainWindow):
         self.lbl_refits_file = QLabel("No refits loaded.")
         self.lbl_refits_file.setWordWrap(True)
         self.lbl_refits_file.setStyleSheet(
-            "color:%s;" % UI_THEME.get("muted", "#8a8178")
+            "color:{};".format(UI_THEME.get("muted", "#8a8178"))
         )
         rcol.addWidget(self.lbl_refits_file)
         # 1) Load | On (project remountings; Off hides without unloading)
@@ -6032,7 +6015,7 @@ class ARSYSDock(QMainWindow):
         label = os.path.basename(path)
         sheet = mapping.get("sheet") or ""
         if sheet:
-            label = "%s · %s" % (label, sheet)
+            label = f"{label} · {sheet}"
         try:
             with _qgis_busy("ARSYSplotQGIS: importing table"):
                 layer, skipped = importer.build_pointz_layer(
@@ -6052,12 +6035,13 @@ class ARSYSDock(QMainWindow):
                 )
                 self._remember_source("import", mapping)
                 self._attach_source(layer, label)
-        except Exception as exc:
+        except (AttributeError, RuntimeError, TypeError, ValueError, OSError) as exc:
             QMessageBox.warning(self, "Import", str(exc))
             return
-        extra = " (%d rows skipped)" % skipped if skipped else ""
+        extra = f" ({skipped} rows skipped)" if skipped else ""
         self.iface.messageBar().pushInfo(
-            "ARSYSplotQGIS", "Loaded %d points%s." % (layer.featureCount(), extra)
+            "ARSYSplotQGIS",
+            f"Loaded {layer.featureCount()} points{extra}.",
         )
         self._save_plugin_state()
 
@@ -6122,17 +6106,17 @@ class ARSYSDock(QMainWindow):
         self._set_refit_controls_enabled(True)
         self._refresh_open_3d()
         label = os.path.basename(path)
-        extra = " (%d rows skipped)" % len(skipped) if skipped else ""
-        status = "%s — %d refit(s)%s" % (label, len(records), extra)
+        extra = f" ({len(skipped)} rows skipped)" if skipped else ""
+        status = f"{label} — {len(records)} refit(s){extra}"
         tip = path
         if skipped:
-            tip = "%s\n%d row(s) skipped." % (path, len(skipped))
+            tip = f"{path}\n{len(skipped)} row(s) skipped."
         self.lbl_refits_file.setText(status)
         self.lbl_refits_file.setToolTip(tip)
         if announce:
             self.iface.messageBar().pushInfo(
                 "ARSYSplotQGIS",
-                "Loaded %d refit(s)%s." % (len(records), extra),
+                f"Loaded {len(records)} refit(s){extra}.",
             )
         self._touch_state()
         return True
@@ -6443,17 +6427,16 @@ class ARSYSDock(QMainWindow):
             btn = QPushButton(label)
             btn.setCheckable(True)
             btn.setChecked(rid in self._refit_visible)
-            btn.setToolTip(L.html_tooltip("Refit **%s** (id %d)" % (label, rid)))
+            btn.setToolTip(L.html_tooltip(f"Refit **{label}** (id {rid})"))
             btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             color = self._refit_colors.get(str(rid), QColor("#888"))
             hexcol = css_hex(color)
             btn.setStyleSheet(
-                "QPushButton { background:%s; color:#fff; text-align:center;"
-                "  font-size:10px; padding:1px 6px; border-radius:3px;"
-                "  min-height:16px; max-height:18px; }"
-                "QPushButton:checked { background:%s; }"
-                "QPushButton:!checked { background:#5a554e; color:#c8c2b8; }"
-                % (hexcol, hexcol)
+                f"QPushButton {{ background:{hexcol}; color:#fff; text-align:center;"
+                f"  font-size:10px; padding:1px 6px; border-radius:3px;"
+                f"  min-height:16px; max-height:18px; }}"
+                f"QPushButton:checked {{ background:{hexcol}; }}"
+                f"QPushButton:!checked {{ background:#5a554e; color:#c8c2b8; }}"
             )
             btn.adjustSize()
             btn.toggled.connect(lambda _on, i=rid: self._on_refit_chip(i))
@@ -6527,22 +6510,20 @@ class ARSYSDock(QMainWindow):
                 )
                 self._remember_source("sample", mapping)
                 self._attach_source(layer, "sample.csv")
-        except Exception as exc:
+        except (AttributeError, RuntimeError, TypeError, ValueError, OSError) as exc:
             QMessageBox.warning(self, "Sample", str(exc))
             return
-        extra = " (%d rows skipped)" % skipped if skipped else ""
+        extra = f" ({skipped} rows skipped)" if skipped else ""
         self.iface.messageBar().pushInfo(
             "ARSYSplotQGIS",
-            "Loaded sample: %d points%s." % (layer.featureCount(), extra),
+            f"Loaded sample: {layer.featureCount()} points{extra}.",
         )
         self._save_plugin_state()
 
     def _is_user_layer(self, layer):
         if layer is None or not hasattr(layer, "wkbType"):
             return False
-        if layer.customProperty("arsysplotqgis"):
-            return False
-        return True
+        return not layer.customProperty("arsysplotqgis")
 
     def _layer_switch_on(self, layer):
         """Legend checkbox (the eye/switch), not the highlighted row."""
@@ -6667,9 +6648,9 @@ class ARSYSDock(QMainWindow):
             with _qgis_busy("ARSYSplotQGIS: reading layer"):
                 style = L.imported_layer_style(layer)
                 clone, skipped = L.clone_as_private_source(layer)
-                extra = " (%d rows skipped)" % skipped if skipped else ""
+                extra = f" ({skipped} rows skipped)" if skipped else ""
                 self._attach_source(clone, layer.name(), style=style)
-        except Exception as exc:
+        except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
             QMessageBox.warning(self, "Layer", str(exc))
             return
         with suppress(AttributeError, RuntimeError, TypeError, ValueError):
@@ -6678,17 +6659,12 @@ class ARSYSDock(QMainWindow):
         nvec = 0
         with suppress(AttributeError, RuntimeError, TypeError, ValueError):
             nvec = int(clone.customProperty("arsysplotqgis_vectors") or 0)
-        vec_txt = (", %d vectors" % nvec) if nvec else ""
+        vec_txt = f", {nvec} vectors" if nvec else ""
         self.iface.messageBar().pushInfo(
             "ARSYSplotQGIS",
-            "Using a private copy of “%s”: %d points%s%s. "
-            "The project layer is unchanged."
-            % (
-                layer.name(),
-                clone.featureCount(),
-                vec_txt,
-                extra,
-            ),
+            f"Using a private copy of “{layer.name()}”: "
+            f"{clone.featureCount()} points{vec_txt}{extra}. "
+            "The project layer is unchanged.",
         )
 
     def publish_to_qgis(self):
@@ -6715,7 +6691,7 @@ class ARSYSDock(QMainWindow):
                     self.source,
                     name=label or "ARSYSplot",
                 )
-        except Exception as exc:
+        except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
             QMessageBox.warning(self, "To QGIS", str(exc))
             return
         with suppress(AttributeError, RuntimeError, TypeError, ValueError):
@@ -6723,9 +6699,9 @@ class ARSYSDock(QMainWindow):
             self.iface.zoomToActiveLayer()
         self.iface.messageBar().pushInfo(
             "ARSYSplotQGIS",
-            "Added “%s” to the project (%d points, memory). "
-            "Save the layer (e.g. GeoPackage) if you need it after closing QGIS."
-            % (published.name(), published.featureCount()),
+            f"Added “{published.name()}” to the project "
+            f"({published.featureCount()} points, memory). "
+            "Save the layer (e.g. GeoPackage) if you need it after closing QGIS.",
         )
 
     # ----- Profile (manual A–B profile) ------------------------------------
@@ -7092,15 +7068,15 @@ class ARSYSDock(QMainWindow):
             return
         if self._profile_picking in ("A", "B"):
             lab.setText(
-                "Follow the blinking cue on Plan — pick point %s."
-                % self._profile_picking
+                f"Follow the blinking cue on Plan — pick point "
+                f"{self._profile_picking}."
             )
             return
         if self._profile_is_ready():
             n = self._count_profile_points()
             lab.setText(
-                "Profile: %d point%s\n"
-                "Drag A/B on Plan to adjust" % (n, "" if n == 1 else "s")
+                f"Profile: {n} point{'' if n == 1 else 's'}\n"
+                "Drag A/B on Plan to adjust"
             )
         elif self._profile_a is None and self._profile_b is None:
             lab.setText("Pick A then B on Plan (blinking cue on the Plan bar).")
@@ -7184,9 +7160,9 @@ class ARSYSDock(QMainWindow):
             return
         from datetime import date
 
-        suggested = "%s_SelectedProfile_%s.csv" % (
-            self._profile_source_basename(),
-            date.today().strftime("%Y%m%d"),
+        suggested = (
+            f"{self._profile_source_basename()}_SelectedProfile_"
+            f"{date.today().strftime('%Y%m%d')}.csv"
         )
         path, _flt = QFileDialog.getSaveFileName(
             self,
@@ -7208,7 +7184,7 @@ class ARSYSDock(QMainWindow):
             "Z",
             "dist_AB",
             "offset",
-            "plan_%s" % plan_axis.upper(),
+            f"plan_{plan_axis.upper()}",
         ]
         n = 0
         try:
@@ -7250,8 +7226,8 @@ class ARSYSDock(QMainWindow):
             return
         self.iface.messageBar().pushInfo(
             "ARSYSplotQGIS",
-            "Wrote %d profile point%s to %s."
-            % (n, "" if n == 1 else "s", os.path.basename(path)),
+            f"Wrote {n} profile point{'' if n == 1 else 's'} to "
+            f"{os.path.basename(path)}.",
         )
 
     def _publish_profile_sections(self, which="both"):
@@ -7292,7 +7268,7 @@ class ARSYSDock(QMainWindow):
                     published.append(
                         L.publish_vector_to_project(
                             lyr,
-                            name="%s · Profile LONG (%s/Z)" % (base, long_axis),
+                            name=f"{base} · Profile LONG ({long_axis}/Z)",
                         )
                     )
                 if want_trans:
@@ -7302,10 +7278,10 @@ class ARSYSDock(QMainWindow):
                     published.append(
                         L.publish_vector_to_project(
                             lyr,
-                            name="%s · Profile TRANS (%s/Z)" % (base, trans_axis),
+                            name=f"{base} · Profile TRANS ({trans_axis}/Z)",
                         )
                     )
-        except Exception as exc:
+        except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
             QMessageBox.warning(self, "To QGIS", str(exc))
             return
         if not published:
@@ -7314,11 +7290,11 @@ class ARSYSDock(QMainWindow):
         with suppress(AttributeError, RuntimeError, TypeError, ValueError):
             self.iface.setActiveLayer(published[0])
             self.iface.zoomToActiveLayer()
-        names = ", ".join("“%s”" % lyr.name() for lyr in published)
+        names = ", ".join(f"“{lyr.name()}”" for lyr in published)
         self.iface.messageBar().pushInfo(
             "ARSYSplotQGIS",
-            "Added %s (point section layers only, same as LONG/TRANS panes). "
-            "Save as GeoPackage to keep them." % names,
+            f"Added {names} (point section layers only, same as LONG/TRANS panes). "
+            "Save as GeoPackage to keep them.",
         )
 
     def _apply_profile_visuals(self):
@@ -7358,13 +7334,13 @@ class ARSYSDock(QMainWindow):
             long_lab = long_ax.upper()
             trans_lab = trans_ax.upper()
             if longp is not None:
-                longp._title_lab.setText("Longitudinal · %s / Z" % long_lab)
+                longp._title_lab.setText(f"Longitudinal · {long_lab} / Z")
                 longp.h_axis = long_ax
                 longp.h_label = long_lab
                 longp.overlay.h_axis = long_ax
                 longp.overlay.h_label = long_lab
             if transp is not None:
-                transp._title_lab.setText("Transversal · %s / Z" % trans_lab)
+                transp._title_lab.setText(f"Transversal · {trans_lab} / Z")
                 transp.h_axis = trans_ax
                 transp.h_label = trans_lab
                 transp.overlay.h_axis = trans_ax
@@ -7525,11 +7501,11 @@ class ARSYSDock(QMainWindow):
         imported_size = style.get("size")
         if imported_size:
             self.point_size = max(0.0, min(10.0, float(imported_size)))
-            slider = max(0, min(1000, int(round(self.point_size * 100.0))))
+            slider = max(0, min(1000, round(self.point_size * 100.0)))
             self.sld_size.blockSignals(True)
             self.sld_size.setValue(slider)
             self.sld_size.blockSignals(False)
-            self.lbl_size.setText("%.2f mm" % self.point_size)
+            self.lbl_size.setText(f"{self.point_size:.2f} mm")
         self.long_layer = L.make_section_layer(
             layer.name() + " · XZ", layer.crs(), layer.fields()
         )
@@ -7711,11 +7687,11 @@ class ARSYSDock(QMainWindow):
             msg = SF.summary_message(book, self.group_field if self.source else None)
             preview = "\n".join(warns[:12])
             if len(warns) > 12:
-                preview += "\n… (%d more)" % (len(warns) - 12)
+                preview += f"\n… ({len(warns) - 12} more)"
             QMessageBox.information(
                 self,
                 "Style warnings",
-                "%s\n\n%s" % (msg, preview),
+                f"{msg}\n\n{preview}",
             )
         self._save_plugin_state()
 
@@ -7754,19 +7730,18 @@ class ARSYSDock(QMainWindow):
             tip = val
             sh = (getattr(self, "_style_shapes", None) or {}).get(val)
             if sh:
-                tip = "%s · %s" % (val, sh)
+                tip = f"{val} · {sh}"
             btn.setToolTip(L.html_tooltip(tip))
             # Width follows the label; FlowLayout wraps chips across rows.
             btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             color = self.colors.get(val, QColor("#888"))
             hexcol = css_hex(color)
             btn.setStyleSheet(
-                "QPushButton { background:%s; color:#fff; text-align:center;"
+                f"QPushButton {{ background:{hexcol}; color:#fff; text-align:center;"
                 "  font-size:10px; padding:1px 6px; border-radius:3px;"
-                "  min-height:16px; max-height:18px; }"
-                "QPushButton:checked { background:%s; }"
+                "  min-height:16px; max-height:18px; }}"
+                f"QPushButton:checked {{ background:{hexcol}; }}"
                 "QPushButton:!checked { background:#5a554e; color:#c8c2b8; }"
-                % (hexcol, hexcol)
             )
             btn.adjustSize()
             btn.toggled.connect(lambda _on, v=val: self._toggle_group(v))
@@ -7956,7 +7931,7 @@ class ARSYSDock(QMainWindow):
         self.sld_arrow.setValue(L.arrow_slider_from_mm(L.ARROW_MM_DEFAULT))
         self.sld_arrow.blockSignals(False)
         self.arrow_size = L.ARROW_MM_DEFAULT
-        self.lbl_arrow.setText("%.2f mm" % self.arrow_size)
+        self.lbl_arrow.setText(f"{self.arrow_size:.2f} mm")
         self.vector_fixed = False
         self.vector_len_cm = L.VECTOR_LEN_CM_DEFAULT
         if getattr(self, "chk_vector_fixed", None) is not None:
@@ -8407,10 +8382,9 @@ class ARSYSDock(QMainWindow):
         self._sync_draw_buttons()
         vis = int(self.source.featureCount())
         total = int(getattr(self, "_source_point_total", 0) or 0)
-        if total < vis:
-            # Safety if total was never cached (or layer grew).
-            total = vis
-        self.lbl_count.setText("%d / %d points · %d vectors" % (vis, total, nvec))
+        # Safety if total was never cached (or layer grew).
+        total = max(total, vis)
+        self.lbl_count.setText(f"{vis} / {total} points · {nvec} vectors")
         if self.density_on:
             if not self._dens_params_user:
                 self._auto_density_params(rebuild=False)
@@ -8526,8 +8500,8 @@ class ARSYSDock(QMainWindow):
             with suppress(AttributeError, RuntimeError, TypeError, ValueError):
                 self.iface.messageBar().pushInfo(
                     "ARSYSplotQGIS",
-                    "Stretch Z ×%.1f (balanced for LONG and TRANS). "
-                    "Adjust under Resources → Stretch Z if needed." % needed,
+                    f"Stretch Z ×{needed:.1f} (balanced for LONG and TRANS). "
+                    "Adjust under Resources → Stretch Z if needed.",
                 )
         finally:
             self._profile_autostretch_busy = False
@@ -8776,25 +8750,25 @@ class ARSYSDock(QMainWindow):
                 hdr.setPalette(pal)
                 hdr.setAutoFillBackground(True)
         tbl.setStyleSheet(
-            "QTableWidget#arsysFindTable {"
-            "  background:%(btn)s; color:%(ink)s;"
-            "  alternate-background-color:%(panel)s;"
-            "  border:1px solid %(btn_border)s;"
-            "  selection-background-color:%(accent)s; selection-color:#fff8ee;"
+            "QTableWidget#arsysFindTable {{"
+            "  background:{btn}; color:{ink};"
+            "  alternate-background-color:{panel};"
+            "  border:1px solid {btn_border};"
+            "  selection-background-color:{accent}; selection-color:#fff8ee;"
             "  font-size:11px;"
-            "}"
-            "QTableWidget#arsysFindTable::item {"
-            "  padding:2px 5px; color:%(ink)s;"
-            "}"
-            "QTableWidget#arsysFindTable::item:selected {"
-            "  background:%(accent)s; color:#fff8ee;"
-            "}"
-            "QHeaderView::section {"
-            "  background:%(panel)s; color:%(ink)s;"
-            "  border:none; border-right:1px solid %(btn_border)s;"
-            "  border-bottom:1px solid %(btn_border)s;"
+            "}}"
+            "QTableWidget#arsysFindTable::item {{"
+            "  padding:2px 5px; color:{ink};"
+            "}}"
+            "QTableWidget#arsysFindTable::item:selected {{"
+            "  background:{accent}; color:#fff8ee;"
+            "}}"
+            "QHeaderView::section {{"
+            "  background:{panel}; color:{ink};"
+            "  border:none; border-right:1px solid {btn_border};"
+            "  border-bottom:1px solid {btn_border};"
             "  padding:3px 5px; font-size:10px; font-weight:600;"
-            "}" % t
+            "}}".format(**t)
         )
 
     def _style_find_detail(self):
@@ -8811,22 +8785,24 @@ class ARSYSDock(QMainWindow):
                 if vp is not None:
                     vp.setPalette(pal)
                     vp.setAutoFillBackground(True)
-                    vp.setStyleSheet("background:%(btn)s; color:%(ink)s;" % t)
+                    vp.setStyleSheet(
+                        "background:{btn}; color:{ink};".format(**t)
+                    )
             scroll.setStyleSheet(
-                "QScrollArea#arsysFindDetailScroll {"
-                "  background:%(btn)s; border:none;"
-                "}" % t
+                "QScrollArea#arsysFindDetailScroll {{"
+                "  background:{btn}; border:none;"
+                "}}".format(**t)
             )
         if lab is None:
             return
         lab.setPalette(pal)
         lab.setAutoFillBackground(True)
         lab.setStyleSheet(
-            "QLabel#arsysFindDetail {"
-            "  background:%(btn)s; color:%(ink)s;"
-            "  border:1px solid %(btn_border)s;"
+            "QLabel#arsysFindDetail {{"
+            "  background:{btn}; color:{ink};"
+            "  border:1px solid {btn_border};"
             "  border-radius:6px; padding:6px 8px; font-size:11px;"
-            "}" % t
+            "}}".format(**t)
         )
 
     def _schedule_find(self, *_args):
@@ -8988,9 +8964,9 @@ class ARSYSDock(QMainWindow):
         mode = "OR" if match_or else "AND"
         n = len(hits)
         more = "+" if n >= 500 else ""
+        plural = "" if n == 1 else "es"
         self._set_find_status(
-            "%d%s match%s (%s). Columns = field names."
-            % (n, more, "" if n == 1 else "es", mode)
+            f"{n}{more} match{plural} ({mode}). Columns = field names."
         )
 
     def _set_find_status(self, text):
@@ -9127,20 +9103,16 @@ class ARSYSDock(QMainWindow):
         headers = xyz + [h for h in names if h not in xyz]
 
         def kv_cell(key):
+            key_html = _point_info_escape(key)
+            val_html = _point_info_escape(
+                _point_info_cell_text((attrs or {}).get(key))
+            )
             return (
-                '<td style="color:%(muted)s;padding:1px 4px 1px 0;text-align:left;'
-                'vertical-align:top;white-space:nowrap;">%(key)s</td>'
-                '<td style="color:%(ink)s;padding:1px 8px 1px 0;'
+                f'<td style="color:{muted};padding:1px 4px 1px 0;text-align:left;'
+                f'vertical-align:top;white-space:nowrap;">{key_html}</td>'
+                f'<td style="color:{ink};padding:1px 8px 1px 0;'
                 "vertical-align:top;font-family:monospace;"
-                'word-wrap:break-word;overflow-wrap:anywhere;">%(val)s</td>'
-                % {
-                    "muted": muted,
-                    "ink": ink,
-                    "key": _point_info_escape(key),
-                    "val": _point_info_escape(
-                        _point_info_cell_text((attrs or {}).get(key))
-                    ),
-                }
+                f'word-wrap:break-word;overflow-wrap:anywhere;">{val_html}</td>'
             )
 
         # Two field-pairs per row, left-aligned, fixed table width (no h-scroll).
@@ -9155,16 +9127,17 @@ class ARSYSDock(QMainWindow):
                 right = "<td></td><td></td>"
             else:
                 right = kv_cell(k2)
-            rows.append("<tr>%s%s</tr>" % (left, right))
+            rows.append(f"<tr>{left}{right}</tr>")
+        body = "".join(rows)
         lab.setText(
-            '<table width="100%%" cellspacing="0" cellpadding="0" '
-            'style="table-layout:fixed;width:100%%;border-collapse:collapse;'
-            'background:transparent;color:%s;font-size:11px;line-height:1.25;">'
+            f'<table width="100%" cellspacing="0" cellpadding="0" '
+            f'style="table-layout:fixed;width:100%;border-collapse:collapse;'
+            f'background:transparent;color:{ink};font-size:11px;line-height:1.25;">'
             "<colgroup>"
-            '<col style="width:22%%"><col style="width:28%%">'
-            '<col style="width:22%%"><col style="width:28%%">'
+            '<col style="width:22%"><col style="width:28%">'
+            '<col style="width:22%"><col style="width:28%">'
             "</colgroup>"
-            "%s</table>" % (ink, "".join(rows))
+            f"{body}</table>"
         )
         lab.show()
         if scroll is not None:
@@ -9509,15 +9482,15 @@ class ARSYSDock(QMainWindow):
             return
         try:
             updated, skipped = L.fill_vector_angles(layer, force=True)
-        except Exception as exc:
+        except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
             QMessageBox.warning(self, "Recalculate", str(exc))
             return
         # Drop cached hover/selection attrs so Point info shows new G_* values.
         self._hover_attrs = None
         self._selected_attrs = None
-        msg = "Recalculated orientation/inclination on %d row(s)." % updated
+        msg = f"Recalculated orientation/inclination on {updated} row(s)."
         if skipped:
-            msg += " Skipped %d without a vector axis." % skipped
+            msg += f" Skipped {skipped} without a vector axis."
         with suppress(AttributeError, RuntimeError, TypeError, ValueError):
             self.iface.messageBar().pushInfo("ARSYSplotQGIS", msg)
         QMessageBox.information(self, "Recalculate", msg)
@@ -9557,31 +9530,31 @@ class ARSYSDock(QMainWindow):
             v = float(value)
             if not math.isfinite(v):
                 return "--"
-            return "%.2f" % v
+            return f"{v:.2f}"
         except (TypeError, ValueError):
             return "--"
 
     @classmethod
     def _fmt_qgis_xyz(cls, x, y, z):
         """Resources readout: values only, always X Y Z order (``23.67  --  -378.47``)."""
-        return "%s  %s  %s" % (
-            cls._fmt_coord_value(x),
-            cls._fmt_coord_value(y),
-            cls._fmt_coord_value(z),
+        return (
+            f"{cls._fmt_coord_value(x)}  "
+            f"{cls._fmt_coord_value(y)}  "
+            f"{cls._fmt_coord_value(z)}"
         )
 
     def _fmt_zoom_coords(self, pane, x, y, z):
         """Zoom bar: same as Resources — ``Coordinates:`` + X Y Z values, no letters."""
         if x is None and y is None and z is None:
             return "Coordinates: --"
-        return "Coordinates: %s" % self._fmt_qgis_xyz(x, y, z)
+        return f"Coordinates: {self._fmt_qgis_xyz(x, y, z)}"
 
     def _style_coord_labels(self):
         t = UI_THEME
         muted = t.get("muted") or t.get("ink", "#8a8178")
         css = (
-            "color:%s; font-family:monospace; font-size:11px;"
-            " background:transparent; border:none;" % muted
+            f"color:{muted}; font-family:monospace; font-size:11px;"
+            " background:transparent; border:none;"
         )
         lab = getattr(self, "lbl_coords_res", None)
         if lab is not None:
@@ -9775,7 +9748,7 @@ class ARSYSDock(QMainWindow):
             with suppress(AttributeError, RuntimeError, TypeError, ValueError):
                 names = [f.name() for f in src.fields()]
         if not names and attrs:
-            names = [k for k in attrs.keys() if k not in ("p1x", "p1y", "p1z")]
+            names = [k for k in attrs if k not in ("p1x", "p1y", "p1z")]
         # Geometry P1 always available for display even if absent as attributes.
         for extra in ("p1x", "p1y", "p1z"):
             if attrs is not None and extra in attrs and extra not in names:
@@ -9843,7 +9816,7 @@ class ARSYSDock(QMainWindow):
         ov = getattr(pane, "overlay", None)
         if ov is None:
             return
-        global_pt = ov.mapToGlobal(QPoint(int(round(px)), int(round(py))))
+        global_pt = ov.mapToGlobal(QPoint(round(px), round(py)))
         local = stage.mapFromGlobal(global_pt)
         card.place_on(stage, local.x(), local.y())
 
@@ -9878,7 +9851,7 @@ class ARSYSDock(QMainWindow):
         if xform is None:
             return None
         with suppress(AttributeError, RuntimeError, TypeError, ValueError):
-            pt = xform.toMapCoordinates(int(round(px)), int(round(py)))
+            pt = xform.toMapCoordinates(round(px), round(py))
             return float(pt.x()), float(pt.y())
         return None
 
@@ -10205,7 +10178,7 @@ class ARSYSDock(QMainWindow):
 
     def _on_point_size(self, value):
         self.point_size = max(0.0, min(10.0, int(value) / 100.0))
-        self.lbl_size.setText("%.2f mm" % self.point_size)
+        self.lbl_size.setText(f"{self.point_size:.2f} mm")
         self._sync_zoom_controls(rebuild_chips=False)
         self._touch_state()
         if self.source is None:
@@ -10284,7 +10257,7 @@ class ARSYSDock(QMainWindow):
 
     def _on_arrow_size(self, value):
         self.arrow_size = L.arrow_mm_from_slider(value)
-        self.lbl_arrow.setText("%.2f mm" % self.arrow_size)
+        self.lbl_arrow.setText(f"{self.arrow_size:.2f} mm")
         if self.line_layer is None:
             return
         # Full restyle (not only mutate symbol layers): after Fixed rebuilds the
@@ -10571,11 +10544,7 @@ class ARSYSDock(QMainWindow):
             return
         if self._clip_spins_busy() and not reset:
             return
-        if dmax < 1:
-            step = max(dmax / 200.0, 0.01)
-        elif dmax < 20:
-            step = max(dmax / 200.0, 0.01)
-        elif dmax < 200:
+        if dmax < 200:
             step = max(dmax / 200.0, 0.01)
         else:
             step = max(dmax / 200.0, 0.1)
@@ -10599,8 +10568,9 @@ class ARSYSDock(QMainWindow):
         """Min/Max are plan-absolute in the UI, applied as peak fractions."""
         peak = ""
         if plan_peak is not None and float(plan_peak) > 0:
-            peak = "Plan **peak cell** is now **%.4g** (reference for all views)." % (
-                float(plan_peak),
+            peak = (
+                f"Plan **peak cell** is now **{float(plan_peak):.4g}** "
+                "(reference for all views)."
             )
         min_tip = L.html_tooltip(
             "**Min** colour cut for the density surface (absolute value from Plan).",
@@ -10785,7 +10755,7 @@ class ARSYSDock(QMainWindow):
 
     def _on_density_width(self, value):
         mm = max(0.0, min(1.0, int(value) / 100.0))
-        self.lbl_dens_width.setText("%.2f mm" % mm)
+        self.lbl_dens_width.setText(f"{mm:.2f} mm")
         if not self.density_on:
             return
         with_heat = self.density_mode in ("heatmap", "both")
@@ -10807,7 +10777,7 @@ class ARSYSDock(QMainWindow):
             self._refresh_canvases()
 
     def _on_density_opacity(self, value):
-        self.lbl_dens_op.setText("%d%%" % int(value))
+        self.lbl_dens_op.setText(f"{int(value)}%")
         op = max(0.15, int(value) / 100.0)
         for pair in self._density.values():
             rst, _ctr = D.split_pair(pair)
@@ -10877,10 +10847,10 @@ class ARSYSDock(QMainWindow):
                         line_width=self._isoline_width(),
                         invert=self._density_invert(),
                     )
-        except Exception as exc:
+        except (AttributeError, RuntimeError, TypeError, ValueError, OSError) as exc:
             self._drop_density_layers()
             QMessageBox.warning(
-                self, "Density", "Could not build the density surface.\n%s" % exc
+                self, "Density", f"Could not build the density surface.\n{exc}"
             )
             self.density_on = False
             self._sync_density_controls()
@@ -11289,7 +11259,7 @@ class ARSYSDock(QMainWindow):
         win = self._zoom_windows.get(key)
         try:
             alive = win is not None
-        except Exception:
+        except (AttributeError, RuntimeError, TypeError, ValueError):
             alive = False
         if alive:
             with suppress(AttributeError, RuntimeError, TypeError, ValueError):

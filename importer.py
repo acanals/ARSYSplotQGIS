@@ -241,7 +241,7 @@ def _qgs_field(name, kind):
             "string": QMetaType.Type.QString,
         }[kind]
         return QgsField(name, qtype, type_name)
-    except Exception:
+    except (AttributeError, TypeError, ValueError):
         qtype = {
             "double": QVariant.Double,
             "int": QVariant.Int,
@@ -855,7 +855,7 @@ class ImportCsvDialog(QDialog):
                 _enc, _d, headers, data = sniff_csv(path)
                 self._sheet = ""
                 self._apply_headers(path, headers, data, None)
-        except Exception as exc:
+        except (AttributeError, RuntimeError, TypeError, ValueError, OSError) as exc:
             QMessageBox.warning(self, "Import", str(exc))
             return
 
@@ -868,7 +868,7 @@ class ImportCsvDialog(QDialog):
         try:
             headers, data, sheet_name = sniff_spreadsheet(self.path, sheet)
             self._apply_headers(self.path, headers, data, sheet_name)
-        except Exception as exc:
+        except (AttributeError, RuntimeError, TypeError, ValueError, OSError) as exc:
             QMessageBox.warning(self, "Import", str(exc))
 
     def _apply_headers(self, path, headers, data, sheet_name):

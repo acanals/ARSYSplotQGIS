@@ -277,7 +277,7 @@ def _feature_xyz(feat):
     try:
         x, y = float(pt.x()), float(pt.y())
         z = float(pt.z()) if pt.is3D() else 0.0
-    except Exception:
+    except (AttributeError, RuntimeError, TypeError, ValueError):
         return None
     if feat.fields().lookupField('p1z') >= 0:
         with suppress(AttributeError, RuntimeError, TypeError, ValueError):

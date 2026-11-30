@@ -621,7 +621,7 @@ def _enable_smooth_resample(rlayer):
         if filt is not None:
             try:
                 filt.setZoomedInResampler(QgsCubicRasterResampler())
-            except Exception:
+            except (AttributeError, RuntimeError, TypeError, ValueError):
                 filt.setZoomedInResampler(QgsBilinearRasterResampler())
             with suppress(AttributeError, RuntimeError, TypeError, ValueError):
                 filt.setZoomedOutResampler(QgsBilinearRasterResampler())
@@ -636,7 +636,7 @@ def _run(alg_ids, params):
     for alg in alg_ids:
         try:
             return processing.run(alg, params, feedback=feedback)
-        except Exception as exc:
+        except (AttributeError, RuntimeError, TypeError, ValueError, OSError) as exc:
             last = exc
     if last is not None:
         raise last
@@ -668,12 +668,12 @@ def build_heatmap(point_layer, radius, pixel, kernel=0, for_paper=False):
     }
     try:
         result = _run(_HEATMAP_IDS, params)
-    except Exception:
+    except (AttributeError, RuntimeError, TypeError, ValueError, OSError):
         alt = dict(params)
         alt['KERNEL'] = KERNELS[kernel][0]
         try:
             result = _run(_HEATMAP_IDS, alt)
-        except Exception:
+        except (AttributeError, RuntimeError, TypeError, ValueError, OSError):
             result = _run(_HEATMAP_IDS, {
                 'INPUT': point_layer,
                 'RADIUS': radius,
@@ -804,7 +804,7 @@ def _measure_raster_limits(rlayer, lower_frac=0.02):
             for col in range(cols):
                 try:
                     val = float(block.value(row, col))
-                except Exception:
+                except (AttributeError, RuntimeError, TypeError, ValueError):
                     idx += 1
                     continue
                 idx += 1
@@ -839,7 +839,7 @@ def _measure_raster_limits(rlayer, lower_frac=0.02):
                 rh = max(48, int(h * scale))
             try:
                 block = provider.block(1, extent, rw, rh)
-            except Exception:
+            except (AttributeError, RuntimeError, TypeError, ValueError):
                 block = None
             _ingest(block, rh, rw)
         if stats_max is not None:
@@ -1091,7 +1091,7 @@ def style_heatmap(rlayer, opacity=0.7, scheme='viridis', levels=8,
                     renderer.shader().rasterShaderFunction()
                     .colorRampItemList()[-1].value
                 )
-            except Exception:
+            except (AttributeError, RuntimeError, TypeError, ValueError):
                 last_v = '?'
         rlayer.setCustomProperty('arsysplotqgis_last_class', last_v)
         rlayer.setCustomProperty(
@@ -1160,7 +1160,7 @@ def _contour_via_fixed_levels(rlayer, isolines):
     opts = ['-a', 'ELEV', '-fl'] + ['%.10g' % v for v in levels]
     try:
         gdal.Contour(out_path, src_path, options=opts)
-    except Exception:
+    except (AttributeError, RuntimeError, TypeError, ValueError, OSError):
         _unlink_shapefile(out_path)
         return None
     layer = QgsVectorLayer(out_path, rlayer.name() + ' · isolines', 'ogr')
@@ -1230,11 +1230,11 @@ def _contour_via_interval(rlayer, isolines, interval):
     }
     try:
         result = _run(_CONTOUR_IDS, params)
-    except Exception:
+    except (AttributeError, RuntimeError, TypeError, ValueError, OSError):
         params.pop('IGNORE_NODATA', None)
         try:
             result = _run(_CONTOUR_IDS, params)
-        except Exception:
+        except (AttributeError, RuntimeError, TypeError, ValueError, OSError):
             return None
     return _contour_result_layer(result, rlayer.name() + ' · isolines')
 
@@ -1751,13 +1751,13 @@ def heatmap_legend(rlayer):
         shader = rend.shader()
         fn = shader.rasterShaderFunction()
         items = list(fn.colorRampItemList())
-    except Exception:
+    except (AttributeError, RuntimeError, TypeError, ValueError):
         items = []
         rend = None
     try:
         vmin = float(rend.classificationMin())
         vmax = float(rend.classificationMax())
-    except Exception:
+    except (AttributeError, RuntimeError, TypeError, ValueError):
         vmin = vmax = None
     if str(fill) == 'cloud':
         if vmin is None or vmax is None or vmax <= vmin:
