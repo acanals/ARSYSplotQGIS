@@ -125,11 +125,13 @@ Its fields are:
 `p1x | p1y | p1z | p2x | p2y | p2z | p3x | p3y | p3z | quadre | material | categoria | taxo | nivell | long | large | depth`
 
 - **P1** is the object centre on every row.
-- **P2** and **P3** are the two ends of the orientation vector (**P2→P3**). They are filled only for records in **nivell 1** (500 points). Other levels leave those columns empty.
+- **P2** and **P3** are the two ends of the orientation vector (**P2→P3**). They are filled for all **nivell 1** rows and for the **oriented charcoal** (and Size-box axes on large **Block**s) in **nivell 2**. Other levels leave those columns empty.
 - **material**, **categoria**, **taxo**, **nivell** and **quadre** are classification / grid fields. After **Load sample**, **Group** defaults to `material`.
-- **long**, **large** and **depth** are object dimensions in centimetres on every row, with **long ≥ large ≥ depth**. When a P2→P3 axis exists, **long** follows that length (with a small jitter); otherwise sizes follow the category.
+- **long**, **large** and **depth** are object dimensions in **millimetres** on every row (Size boxes), with **long ≥ large** in general. **nivell 2** charcoal spans roughly **10–150 mm** length and **15–50 mm** thickness; a few **Block**s beside the hearth reach about **3000×2000×1000 mm**.
 
-Load it with **Load sample**. Set **Draw** to **Vectors** or **Both** to show the nivell 1 axes. To isolate them, set **Group → Field** to `nivell` and leave only **1** enabled.
+**nivell 2** is organised around a **charcoal hearth** (~4.40 / 5.10 m, radius ~0.84 m): a first **circular accumulation ring** of lithics and fauna (~0.9–2.0 m); a **second** and **third** ring stretched along **~80°** with roughly half the areal density of the previous ring; plus **charcoal scattered at random** through those rings (outside the hearth). Large limestone **Block**s sit on the accumulation rim.
+
+Load it with **Load sample**. Set **Draw** to **Vectors** or **Both** to show nivell 1 axes and the nivell 2 charcoal stretch. To isolate a level, set **Group → Field** to `nivell` and leave only that value enabled.
 
 Bundled remountings: after the sample is loaded, **Options → Refits → Load…** and choose `data/sample.refits` (same site metres as the CSV).
 
@@ -337,17 +339,6 @@ The renderer is based on **Qt painting**. It does not initialise or use the QGIS
 ARSYSplotQGIS is distributed under the **GNU General Public License v2.0 or later (GPL-2.0-or-later)**.
 
 The QGIS Plugin Repository requires a GPL-compatible licence.
-
----
-
-## Not Yet Implemented
-
-The following features are not available in this version:
-
-- Saving and restoring a full session that embeds the point table itself (prefs and Last-file path are stored; the CSV must still be on disk).
-- Exporting or adding density isolines / the KDE raster directly to the QGIS project (use Profile → To QGIS or Options → To QGIS layer for points).
-
-See the [issue tracker](https://github.com/acanals/ARSYSplotQGIS/issues) for planned improvements and development updates.
 
 ---
 
