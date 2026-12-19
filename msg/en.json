@@ -1,0 +1,915 @@
+{
+  "meta": {
+    "label": "English"
+  },
+  "title": {
+    "export": "Export",
+    "style": "Style",
+    "style_warnings": "Style warnings",
+    "last": "Last",
+    "import": "Import",
+    "gpkg": "GeoPackage",
+    "refits": "Refits",
+    "structures": "Structures",
+    "sample": "Sample",
+    "layer": "Layer",
+    "to_qgis": "To QGIS",
+    "density_to_qgis": "Density → To QGIS",
+    "density_grid_to_qgis": "Density grid → To QGIS",
+    "export_csv": "Export CSV",
+    "recalculate": "Recalculate",
+    "density_grid": "Density grid",
+    "density": "Density",
+    "full_fidelity": "Full fidelity",
+    "vectors": "Vectors",
+    "3d": "3D",
+    "find": "Find",
+    "find_table": "Find results",
+    "import_xyz": "Import XYZ data",
+    "export_plot": "Export plot",
+    "export_named": "Export · {name}",
+    "view3d": "ARSYSplotQGIS · 3D",
+    "plugin": "ARSYSplotQGIS",
+    "plot_bg_colour": "Plot background colour",
+    "file_csv": "CSV / text table",
+    "file_sheet": "Spreadsheet (Excel / ODS)",
+    "plugin_html": "ARSYSplot<strong>QGIS</strong>"
+  },
+  "export": {
+    "too_small": "The view is too small to export",
+    "write_failed": "Could not write {path}",
+    "saved": "Saved {name}",
+    "hint_3d": "Paper figure with a framed 3D view (perspective — not a map 1∶N). PNG uses the chosen dpi; SVG keeps the frame and legend as vectors. Optional group legend sits beside or under the frame.",
+    "hint_density": "True-scale paper figure (data frame). PNG uses the chosen dpi; SVG is vector (dpi still drives density sampling). Scale auto picks a nice 1∶N; custom sets N. The scale bar prefers 50 cm; adapts if that would be too small or large on paper.",
+    "hint_plain": "True-scale paper figure (data frame). PNG uses the chosen dpi; SVG is vector. Scale auto picks a nice 1∶N; custom sets N. The scale bar prefers 50 cm; adapts if that would be too small or large on paper.",
+    "tip_bg_3d": "Off (default): white plot area. On: fill colour only inside the 3D frame. The paper sheet is always white.",
+    "tip_bg_2d": "Off (default): white plot area. On: fill colour only inside the axes frame. The paper sheet is always white.",
+    "tip_legend_3d": "Group legend beside or under the drawing (auto placement).",
+    "tip_legend_2d": "Group legend beside or under the drawing (auto placement). Density colour bar is separate and stays when density is on.",
+    "tip_grid_down": "Off (default): metre Axis grid over the drawing (points, vectors, density). On: grid under the drawing — useful when the network should not cross symbols or the density fill.",
+    "tip_level_labels": "Size of isoline level labels on the figure (typographic points).",
+    "tip_dpi_svg": "PNG: output pixel density. SVG: density heatmap sampling only.",
+    "tip_dpi_png": "PNG pixel density (print resolution)."
+  },
+  "style": {
+    "cleared": "Style cleared"
+  },
+  "last": {
+    "none": "No previous file is saved, or it is no longer available",
+    "mapping_incomplete": "The saved import mapping is incomplete. Use Import again",
+    "loaded": "Loaded last file: {n} points{extra}"
+  },
+  "gpkg": {
+    "need_data": "Load points before writing a GeoPackage",
+    "written": "Wrote workspace GeoPackage ({n} points)",
+    "loaded": "Loaded GeoPackage: {n} points{extra}",
+    "filter": "GeoPackage (*.gpkg);;All files (*)"
+  },
+  "import": {
+    "loaded": "Loaded {n} points{extra}",
+    "choose_file": "Choose a file first",
+    "map_columns": "Map P1 X/Y (Z optional when P2/P3 are unused), or both P2 and P3 X/Y/Z",
+    "sample_missing": "sample.csv was not found in the plugin data/ folder",
+    "steps": "<b>1.</b> Choose the file type &nbsp;→&nbsp; <b>2.</b> Open the file &nbsp;→&nbsp; <b>3.</b> (Spreadsheets) pick the sheet &nbsp;→&nbsp; <b>4.</b> Map P1 / P2 / P3 and angles &nbsp;→&nbsp; OK",
+    "kind_csv": "CSV / text table (.csv .txt .tsv)",
+    "kind_sheet": "Spreadsheet — Excel / LibreOffice (.xlsx .ods .xls)",
+    "no_file": "No file selected",
+    "choose_csv": "Choose CSV file…",
+    "choose_sheet": "Choose spreadsheet…",
+    "hint_sheet": "Excel (.xlsx / .xls) or LibreOffice (.ods). After opening, select which sheet contains the XYZ columns.",
+    "hint_csv": "Plain text table with a header row. Delimiter (comma / semicolon / tab / pipe) is detected automatically.",
+    "mapping_help": "Arche10 mapping: dropdowns list the file headers; known fields show an English gloss in parentheses (e.g. jaciment (site)). Operative columns (material, nivell, quadre, …) are recovered automatically by synonym — there is no separate Group column. After load, Group → Field defaults to material (empty → (empty)). Arbitrary names (e.g. Patufet → G_orientacio) must be mapped here.\n\nColumn layouts (per row):\n1. P1 only — point only; no vector. X/Y required; missing Z defaults to 0\n2. P1 + P2 (no P3) — vector P1→P2; converted to midpoint (point) + P2→P3 (X/Y/Z required for both P1 and P2)\n3. P1 + P2 + P3 — standard layout (point = P1; vector = P2→P3; X/Y/Z required for all)",
+    "filter_sheet": "Spreadsheets (*.xlsx *.ods *.xls);;Excel (*.xlsx *.xls);;OpenDocument (*.ods);;All files (*)",
+    "filter_csv": "CSV / text (*.csv *.txt *.tsv);;All files (*)",
+    "file_sheet": "{name} · {sheet}",
+    "p1x": "P1 X",
+    "p1y": "P1 Y",
+    "p1z": "P1 Z",
+    "p2x": "P2 X",
+    "p2y": "P2 Y",
+    "p2z": "P2 Z",
+    "p3x": "P3 X",
+    "p3y": "P3 Y",
+    "p3z": "P3 Z",
+    "encoding": "Cannot read file encoding",
+    "empty_file": "Empty file",
+    "file_not_found": "File not found: {path}",
+    "ogr_open": "OGR could not open spreadsheet: {path}",
+    "no_sheets": "Spreadsheet has no sheets",
+    "no_sheet_found": "No sheet found in spreadsheet",
+    "sheet_no_columns": "Sheet \"{sheet}\" has no columns",
+    "no_memory_layer": "Could not create PointZ memory layer",
+    "no_plottable_rows": "No plottable rows (need P1 X/Y, or both P2 and P3 X/Y/Z)"
+  },
+  "refits": {
+    "need_points": "Load the archaeological records before loading the .refits file",
+    "loaded": "Loaded {n} refit(s){extra}.",
+    "need_file": "Load a .refits file first (Options → Refits → Load…)",
+    "view_empty": "No refit geometry in that view (check On / All chips and filters)",
+    "views_added": "Added {names} (records + refits). Save as GeoPackage to keep them"
+  },
+  "structures": {
+    "need_points": "Load the archaeological records before loading the .structures file",
+    "loaded": "Loaded {n} structure(s){extra}.",
+    "need_file": "Load a .structures file first (Options → Structures → Load…)",
+    "styles_saved": "Saved {n} structure(s) with styles to {name}.",
+    "view_empty": "No structure geometry in that view (check On / All chips and filters)",
+    "views_added": "Added {names} (structures). Save as GeoPackage to keep them"
+  },
+  "sample": {
+    "missing": "sample.csv was not found in the plugin data/ folder",
+    "loaded": "Loaded sample: {n} points{extra}."
+  },
+  "layer": {
+    "select_first": "Select a point layer from the QGIS Layers panel, then click **Use selected layer**",
+    "need_point": "Need a point layer",
+    "using_lean": "Using “{name}” lean ({n} points) without cloning attributes. The project layer is unchanged",
+    "using_copy": "Using a private copy of “{name}”: {n} points{vec}{extra}. The project layer is unchanged",
+    "no_plottable": "No plottable points in the selected layer",
+    "no_layer": "No layer",
+    "lean_shell_failed": "Could not create a lean PointZ shell",
+    "private_copy_failed": "Could not create a private PointZ copy",
+    "no_data_yet": "No data loaded in ARSYSplotQGIS yet.",
+    "memory_failed": "Could not create a project memory layer",
+    "no_features": "Source layer has no features to send to QGIS.",
+    "no_section": "No section layer to send to QGIS.",
+    "section_empty": "Section layer has no features to send to QGIS."
+  },
+  "to_qgis": {
+    "need_data": "Load data first (Import, Sample or Use selected layer)",
+    "added": "Added “{name}” to the project ({n} points, temporary memory layer, categorized by Group). Save the layer (e.g. as a GeoPackage) if you want to keep it after closing QGIS",
+    "need_profile": "Define a profile first (Pick A and B on Plan)",
+    "need_refits": "Load a .refits file first (Options → Refits → Load…)",
+    "need_structures": "Load a .structures file first (Options → Structures → Load…)",
+    "nothing": "Nothing to publish",
+    "sections_added": "Added {names} (point section layers only, same as LONG/TRANS panes). Save as GeoPackage to keep them"
+  },
+  "full_fidelity": {
+    "confirm": "Full fidelity draws and processes every filtered point (no 15,000 / 50,000 caps).\n\nWith very large tables this can freeze QGIS or run out of memory.\n\nContinue at your own risk?"
+  },
+  "density": {
+    "need_plan": "Open Density and wait for the Plan surface to be generated first",
+    "grid_empty": "No Density grid cells available to export. Turn the grid On and wait for it to be generated",
+    "grid_on_first": "Turn the Density grid On before exporting to CSV",
+    "no_plan_surface": "No Plan density surface available to export",
+    "no_positive_cells": "No positive density cells available to export",
+    "saved_cells": "Saved {n} cells to: {path}",
+    "sampled": "Large dataset: Density Heatmap uses a spatial sample (≤{cap} points); absolute KDE is indicative. Density grid Count uses the full filter. Or enable Options → View → Full fidelity. <a href=\"#density\">See Help</a>",
+    "grid_sampled": "Warning: Density Heatmap / grid KDE use a spatial sample (≤{cap} points). Count labels and the CSV count column use the full filtered table. Narrow filters or turn on Options → View → Full fidelity for an unsampled KDE.",
+    "added_kde": "Added “{name}” (Plan KDE GeoTIFF) to the project",
+    "isolines": "Added isolines: “{name}” (temporary memory layer)",
+    "save_hint": "Save the layers as GeoTIFF or GeoPackage if you want to keep them after closing QGIS",
+    "grid_added": "Added {parts} to the project",
+    "grid_save_hint": "Save the layer as a GeoPackage if you want to keep it after closing QGIS",
+    "no_provider": "Density raster has no data provider.",
+    "clone_failed": "Could not clone the density raster provider.",
+    "empty_grid": "Density raster has an empty grid.",
+    "geotiff_write_failed": "Could not write a GeoTIFF copy of the density raster.",
+    "geotiff_missing": "Density GeoTIFF was not created.",
+    "no_surface": "No density surface to send to QGIS.",
+    "geotiff_open_failed": "Could not open the density GeoTIFF in QGIS.",
+    "grid_fill_failed": "Could not create Density grid fill layer.",
+    "grid_no_cells": "Density grid had no drawable cells.",
+    "grid_reticule_failed": "Could not create Density grid reticule layer.",
+    "grid_no_reticule": "Density grid had no drawable reticule.",
+    "grid_values_failed": "Could not create Density grid values layer.",
+    "grid_no_values": "Density grid had no value points.",
+    "grid_no_cells_qgis": "No Density grid cells to send to QGIS."
+  },
+  "profile": {
+    "need_data": "Load data first (Import, Sample or Use selected layer)",
+    "need_ab": "Define a profile first by selecting points A and B on the Plan view",
+    "csv_wrote": "Exported {n} profile point{plural} to {name}",
+    "stretch_z": "Z stretch ×{factor} (balanced for LONG and TRANS). Adjust it under Resources → Stretch Z if needed",
+    "long_empty": "LONG section has no points yet.",
+    "trans_empty": "TRANS section has no points yet."
+  },
+  "cloud": {
+    "large_table": "Large table ({n} points): count raster when far; markers after a moderate zoom (≤{lod} LOD)"
+  },
+  "recalculate": {
+    "need_data": "Load data first (Import, Sample or Use selected layer)",
+    "done": "Recalculated orientation/inclination on {n} row(s)",
+    "skipped": " Skipped {n} without a vector axis"
+  },
+  "vectors": {
+    "no_axes": "The loaded dataset contains no vectors. <a href=\"#options\">See Help</a>."
+  },
+  "view3d": {
+    "no_layer": "No point layer loaded",
+    "hint": "Left-drag rotate · right-drag pan · wheel zoom. P1 = centre · vector = P2→P3.",
+    "status_full": "{drawn} / {filtered} points · full filter (no LOD).",
+    "status_lod": "{drawn} of {filtered} filtered points · spatial LOD sample (cap {cap}) for interactive 3D — not every record."
+  },
+  "tab": {
+    "general": "General",
+    "density": "Density",
+    "find": "Find",
+    "profile": "Profile",
+    "refits": "Refits",
+    "structures": "Structures"
+  },
+  "ui": {
+    "no_layer": "No layer",
+    "points_zero": "0 / 0 points",
+    "load_data": "Load\nData",
+    "load": "Load",
+    "data": "Data",
+    "group": "Group",
+    "field": "Field",
+    "all": "ALL",
+    "none": "None",
+    "all_short": "All",
+    "load_colours": "Load colours…",
+    "clear": "Clear",
+    "options": "Options",
+    "draw": "Draw",
+    "points": "Points",
+    "vectors": "Vectors",
+    "both": "Both",
+    "point": "Point",
+    "point_size": "Point size",
+    "model": "Model",
+    "dpi": "DPI",
+    "dpi_auto": "Auto",
+    "point_info": "Point info",
+    "large_info": "Large info",
+    "size": "Size",
+    "transparent": "Transparent",
+    "vector": "Vector",
+    "arrow_size": "Arrow size",
+    "fixed": "Fixed",
+    "length": "Length",
+    "view": "View",
+    "adaptive_frame": "Adaptive frame",
+    "axis_grid": "Axis grid",
+    "archaeological_grid": "Archaeological grid",
+    "z_step": "Z step",
+    "open_3d": "Open 3D view",
+    "full_fidelity": "Full fidelity",
+    "redraw": "Redraw",
+    "reset": "Reset",
+    "edit": "Edit",
+    "to_qgis_layer": "To QGIS layer",
+    "to_qgis": "To QGIS",
+    "qgis_full_table": "Full data",
+    "qgis_plan": "Plan",
+    "qgis_long": "Longitudinal",
+    "qgis_trans": "Transversal",
+    "qgis_all_views": "Plan + Long + Trans",
+    "qgis_density_kde": "Density (Plan KDE)",
+    "qgis_density_grid": "Density grid",
+    "show": "Show",
+    "heatmap": "Heatmap",
+    "isolines": "Isolines",
+    "line_width": "Line width",
+    "fill": "Fill",
+    "cloud": "Cloud",
+    "bands": "Bands",
+    "colour": "Colour",
+    "min": "Min",
+    "max": "Max",
+    "auto": "Auto",
+    "radius": "Radius",
+    "kernel": "Kernel",
+    "cell": "Cell",
+    "labels": "Labels",
+    "count_units": "Count units",
+    "opacity": "Opacity",
+    "find_note": "Exact words in any field · default AND",
+    "query": "Query",
+    "find_placeholder": "e.g. m10 os",
+    "wide": "Wide",
+    "new_profile": "New Profile",
+    "profile_pick_ab": "Pick A then B on Plan (blinking cue on the Plan bar).",
+    "profile_pick_b": "Point A set — pick B on Plan (or drag A to adjust).",
+    "profile_too_close": "A and B are too close, or Wide is zero.",
+    "profile_pick_follow": "Follow the blinking cue on Plan — pick point {point}.",
+    "profile_ready": "Profile: {n} point{plural}\nDrag A/B on Plan to adjust",
+    "no_refits": "No refits loaded.",
+    "no_structures": "No structures loaded.",
+    "fill_opacity": "Fill",
+    "load_ellipsis": "Load…",
+    "save_styles_ellipsis": "Save styles…",
+    "line": "Line",
+    "arrow": "Arrow",
+    "nodes": "Nodes",
+    "dim": "Dim",
+    "resources": "Resources",
+    "filter": "Filter",
+    "stretch_z": "Stretch Z",
+    "profile_projection": "Projection",
+    "profile_projection_local": "Local",
+    "on": "On",
+    "factor": "Factor",
+    "cross_view": "Cross-view",
+    "measure": "Measure",
+    "orientation": "Orientation",
+    "recalculate": "Recalculate",
+    "coordinates": "Coordinates",
+    "coordinates_empty": "Coordinates: --",
+    "coordinates_fmt": "Coordinates: {xyz}",
+    "coords_placeholder": "--  --  --",
+    "position_empty": "Position: -- / -- / --",
+    "position_fmt": "Position: {x} / {y} / {z}",
+    "density_scale": "Density scale",
+    "start": "Start",
+    "end": "End",
+    "invert": "Invert",
+    "step": "Step",
+    "export": "Export",
+    "density_grid": "Density grid",
+    "grid": "Grid",
+    "metric": "Metric",
+    "kde": "KDE",
+    "count": "Count",
+    "values": "Values",
+    "csv_ellipsis": "CSV…",
+    "profile_export": "Profile export",
+    "export_csv_ellipsis": "Export CSV…",
+    "plan_title": "Plan · X / Y",
+    "long_title": "Longitudinal · X / Z",
+    "trans_title": "Transversal · Y / Z",
+    "mm_fmt": "{v:.2f} mm",
+    "pct_fmt": "{v}%",
+    "points_count": "{vis} / {total} points{vec}",
+    "lod_far": "Far",
+    "lod_near": "Near",
+    "vectors_bit": " · {nvec} vectors",
+    "z_step_auto": "Auto",
+    "z_step_1cm": "1 cm",
+    "z_step_2cm": "2 cm",
+    "z_step_5cm": "5 cm",
+    "z_step_10cm": "10 cm",
+    "z_step_20cm": "20 cm",
+    "z_step_25cm": "25 cm",
+    "z_step_50cm": "50 cm",
+    "z_step_1m": "1 m",
+    "density_start_colour": "Density start colour",
+    "density_end_colour": "Density end colour",
+    "a": "A",
+    "b": "B",
+    "x": "X",
+    "y": "Y",
+    "profile_open_tab": "Open this tab to pick A then B on Plan (cue on the Plan title bar).",
+    "dark": "Dark",
+    "or": "OR",
+    "direction": "Direction",
+    "black": "Black",
+    "em_dash": "—",
+    "long_title_axis": "Longitudinal · {axis} / Z",
+    "trans_title_axis": "Transversal · {axis} / Z",
+    "view_table": "View table",
+    "find_table_empty": "No Find matches to show.",
+    "find_table_status": "{n} record{plural} · all fields",
+    "axes": "Axes",
+    "box": "Box",
+    "compass": "Compass",
+    "format": "Format",
+    "paper": "Paper",
+    "portrait": "Portrait",
+    "landscape": "Landscape",
+    "scale": "Scale",
+    "scale_auto": "Automatic (fit paper)",
+    "scale_custom": "Custom 1∶N",
+    "scale_n": "N =",
+    "title_field": "Title",
+    "subtitle": "Subtitle",
+    "legend": "Legend",
+    "plot_background": "Plot background",
+    "include_legend": "Include legend",
+    "grid_down": "Grid down",
+    "axis_grid_row": "Axis grid",
+    "level_labels": "Level labels",
+    "resolution": "Resolution",
+    "file_type": "File type",
+    "file": "File",
+    "sheet": "Sheet",
+    "sample_dataset": "Sample dataset",
+    "none_paren": "(none)",
+    "csv_paren": "(CSV)",
+    "not_used_csv": "(not used for CSV)",
+    "paper_mm": "{w:.0f} × {h:.0f} mm",
+    "scale_hint_auto": "→ 1∶{n}",
+    "scale_hint_custom": "Fit paper ≈ 1∶{auto} · your selection 1∶{n} (frame ≈ {dw:.0f} × {dh:.0f} mm)",
+    "scale_hint_overflow": " — larger than plot area",
+    "dpi_96": "96 dpi · screen",
+    "dpi_150": "150 dpi · draft print",
+    "dpi_300": "300 dpi · print",
+    "dpi_600": "600 dpi · high",
+    "colour_inside_frame": "Colour inside frame",
+    "colour_inside_axes": "Colour inside axes",
+    "paper_stays_white": "Paper sheet stays white.",
+    "png": "PNG",
+    "svg": "SVG",
+    "profile_qgis_long": "Longitudinal section",
+    "profile_qgis_trans": "Transversal section",
+    "profile_qgis_both": "Long + Trans",
+    "refits_export": "Refits export",
+    "refits_qgis_plan": "Plan",
+    "refits_qgis_long": "Longitudinal",
+    "refits_qgis_trans": "Transversal",
+    "refits_qgis_all": "Plan + Long + Trans",
+    "help": "Help",
+    "language": "Language"
+  },
+  "tip": {
+    "3d": [
+      "Open the point cloud in a **separate 3D window** (orbit / zoom).",
+      "Uses the plugin’s own viewer — **not** the QGIS 3D map view",
+      "(more stable on QGIS 3.40)."
+    ],
+    "full_fidelity": [
+      "**Off** (default at plugin start): large filters use Far / LOD markers (15,000) and a Density sample (50,000).",
+      "**On:** draw and process **every** filtered point — may freeze QGIS or run out of memory. Confirmation required. Not saved between sessions."
+    ],
+    "adaptive": [
+      "**On:** zoom axes to the filtered cloud.",
+      "**Off:** restore the original full-data axis frame."
+    ],
+    "lod_far": [
+      "**Far** (header) — large filter (&gt; 15 000 points): overview uses a **count raster** / LOD policy.",
+      "This chip is static for the filter. Under Far, each pane shows its own Far/Near chip inside the drawing area (bottom-left). See Help → Large tables."
+    ],
+    "lod_near": [
+      "**Near** — every filtered point can be drawn as markers (filter ≤ 15 000), or this view zoomed to a spatial LOD sample under Far.",
+      "When the header already reads Near, pane chips stay hidden. See Help → Large tables."
+    ],
+    "archaeological_squares_from_the_quadre": [
+      "**Archaeological squares** from the **quadre** field (e.g. R16): letter on Y, number on X, at cell centres.",
+      "Needs a valid quadre that matches the metre coordinates. Not the metric metre grid (**Axis**)."
+    ],
+    "archeo_grid_unavailable_no_usable_quadr": [
+      "**Archeo** grid unavailable: no usable **quadre** field, or the values do not match the metre coordinates.",
+      "Turn this on when the data include valid excavation squares (e.g. R16)."
+    ],
+    "arrow": "Arrow-head size. Unit: **mm**. Fine steps at small sizes.",
+    "axis_grid": [
+      "**Metric grid** in metres: 1 m lines on Plan; metre and Z steps on the sections.",
+      "Not the archaeological square labels (those are **Archaeological grid**)."
+    ],
+    "btn_reset": [
+      "**Reset Filter:** restore full **X / Y / Z** ranges only.",
+      "Does not change Point size, Draw, groups, Density or Stretch Z."
+    ],
+    "cell": [
+      "**Cell** size of the density grid, in **metres**.",
+      "Smaller = sharper surface (slower). Larger = smoother, faster.",
+      "Rebuilt when you change it. The value is limited if it is too fine",
+      "for memory, or larger than the kernel **Radius**."
+    ],
+    "coords": [
+      "**Cursor position** on this Zoom view.",
+      "Three values in **X Y Z** order (real metres). "
+    ],
+    "coords_box": [
+      "**Position** on Plan, Longitudinal, Transversal or Zoom.",
+      "One line: **Position: X / Y / Z** (real metres).",
+      "Resources bottom line; temporary notices overlay it."
+    ],
+    "cross_hover": [
+      "Point under the mouse is marked on the **other two** projections",
+      "(plan ↔ longitudinal ↔ transversal). Same record, blue ring.",
+      "Main panes only — not Zoom windows or density."
+    ],
+    "dark": [
+      "**Dark / Light** workspace chrome, canvases and axes.",
+      "Export PNG stays on a white paper background."
+    ],
+    "dens_auto": [
+      "**On:** Radius and Cell follow the filtered extent (**m**).",
+      "**Off:** you set them."
+    ],
+    "dens_bands": "**Bands:** discrete colour classes on the KDE raster (QGIS-style).",
+    "dens_both": [
+      "**Heatmap** with isolines on top.",
+      "Turns **Density grid** off so Plan uses this Show mode."
+    ],
+    "dens_cloud": "**Cloud:** smooth interpolated colour. Same KDE as Bands.",
+    "dens_count_units": [
+      "Choose the **unit** used for Min, Max, Isolines, Resources → Step, and the colour scale.",
+      "**Off (default) — KDE:** these controls use kernel-density intensity (raster cells), in the same units as the soft heatmap.",
+      "**On — Count:** these controls use the number of finds per Plan cell (the same Count metric as Density grid → Metric → Count). The Density gridMetric is automatically switched to Count. Min/Max are reset as when clicking the **Auto** button beside Max (Min = 0, Max = peak Count). The soft heatmap still uses KDE, but its colours follow the Count stretch. To display a cell-based Count map, turn Density grid On."
+    ],
+    "dens_cut": [
+      "**KDE (Count units Off):** Min ≈ 2% and Max ≈ 98% of positive plan cells (soft peak so the fabric stays visible).",
+      "**Count units On:** Min = 0 and Max = peak find Count on the Density-grid cell size (same Count as Density grid Metric).",
+      "Cells above Max keep the top colour — no crest hole.",
+      "**Off:** you set Min/Max yourself."
+    ],
+    "dens_grid": [
+      "Cell size of the aggregated Plan grid (metres).",
+      "Each cell averages KDE samples inside it."
+    ],
+    "dens_grid_2": [
+      "**On:** coloured metre cells on Plan; **hides** the KDE fill and isolines while the grid is active.",
+      "**Off:** restores Heatmap / Isolines as in Show.",
+      "Choosing Show → Heatmap / Isolines / Both turns this **Off**.",
+      "Removable Phase 2 preview."
+    ],
+    "dens_grid_csv": [
+      "Save aggregated Plan cells as CSV (extents, kde, pct of Plan peak, count, class).",
+      "Enabled only while **Density grid** is **On**."
+    ],
+    "dens_grid_metric": [
+      "**KDE** — average kernel intensity in the cell (from the Plan Heatmap; may be sampled above 50,000 points).",
+      "**Count** — number of filtered records / finds in the cell from the full point-store filter (exact)."
+    ],
+    "dens_grid_values": [
+      "Show the selected **Metric** number inside each cell.",
+      "Turns **On** with Density grid On (default); turns **Off** when the grid is closed. **KDE** = kernel intensity; **Count** = find/record count."
+    ],
+    "dens_heat": [
+      "Filled density (**Cloud** or **Bands**).",
+      "Turns **Density grid** off so Plan uses this Show mode."
+    ],
+    "dens_invert": "Reverse the **density scale** (colours flip end to end).",
+    "dens_iso": [
+      "Contours of equal **raster-cell** KDE.",
+      "Turns **Density grid** off so Plan uses this Show mode."
+    ],
+    "dens_kernel": "**Kernel** shape on the raster: Quartic, Triangular, Uniform, Triweight, Epanechnikov.",
+    "dens_labels": "Write the **raster-cell** KDE value on each isoline.",
+    "dens_levels": [
+      "Number of class intervals between **Min** and **Max** ({lo}–{hi}; KDE or **Count**, depending on Count units).",
+      "Synced with Resources → Density scale → **Step**: Step = (Max − Min) / Isolines."
+    ],
+    "dens_scheme": [
+      "**Colour** of the density surface (heatmap and isolines).",
+      "**Custom** — pick start/end colours under the Resources density scale."
+    ],
+    "density_to_qgis": [
+      "**Density grid Off:** Plan KDE GeoTIFF (± isolines).",
+      "**Density grid On:** fill caselles + reticule lines; with **Values** On, a third labels layer.",
+      "Save yourself if you need the layers after closing QGIS. Plugin Density is unchanged."
+    ],
+    "draw_both": "**Centre** and **axis** of each object.",
+    "draw_none": [
+      "**Hide** points, vectors and the far count overview in every view.",
+      "Loaded **Refits** stay visible while Refits → On (use that switch to hide them). Entering **Density** also hides symbols while Density is active (global Draw unchanged until you pick Points / Vectors / …)."
+    ],
+    "draw_points": "**P1:** object centre.",
+    "draw_vectors": [
+      "**P2→P3** geometric axis after import (legacy P1→P2 if P3 missing).",
+      "Tables with only P1 (e.g. some Lazaret exports) cannot draw vectors — Resources shows a notice. Refits are independent. On large filters, far overview uses a LOD sample of shafts. Arrow **sense** uses adaptive flip from inclination when Δz points up and |Δz|/L is significant."
+    ],
+    "find": [
+      "List of matching records. Column titles are the field names from the data.",
+      "Click a row to highlight that point with a **green ring** on Plan, Longitudinal and Transversal."
+    ],
+    "find_2": [
+      "Space-separated **exact words** across all attributes.",
+      "Default **AND** (every word). Toggle **OR** for any-word match."
+    ],
+    "find_or": [
+      "**Off:** all words required (AND).",
+      "**On:** any word matches (OR)."
+    ],
+    "group": "**Field** used to colour and filter objects",
+    "group_all": [
+      "**ALL** On — show every group.",
+      "**ALL** Off — same as None On (hide every group)."
+    ],
+    "group_none": [
+      "**None** On — hide every group (keeps the chip selection).",
+      "**None** Off — restore that selection (or all groups)."
+    ],
+    "help": [
+      "**Help** — how to use the plugin.",
+      "Same guide as Help → Plugins → ARSYSplotQGIS."
+    ],
+    "icon_close": "**Close** this zoom window (Esc).",
+    "icon_export": "Export **PNG / SVG** at true paper scale (1∶N).",
+    "icon_fit": "**Fit** the view to the data frame (after zoom or pan).",
+    "icon_flip_h": "**Flip X** — reverse site **X** on Plan (left ↔ right). The section pane that currently shows **X** (LONG or TRANS under Profile) follows. View only; Profile / Density / Refits keep real coordinates. Saved with plugin preferences.",
+    "icon_flip_v": "**Flip Y** — reverse site **Y** on Plan (bottom ↔ top). The section pane that currently shows **Y** follows. Does **not** flip Z. View only; saved with plugin preferences.",
+    "icon_import": "Import **CSV** or spreadsheet (**xlsx / ods / xls**) ",
+    "icon_last": "Reload the **last** CSV / spreadsheet used with this plugin",
+    "icon_layer": "Use the selected QGIS **point layer**. Copies attributes, colours, size",
+    "icon_write_gpkg": "Write workspace **GeoPackage** (points + session + refits/structures when loaded)",
+    "icon_read_gpkg": "Read workspace **GeoPackage** written by this plugin (points + session)",
+    "icon_measure": "Measure **distance** between two clicks on this zoom view (real metres; Stretch Z does not change the value). **Esc** or click again to stop.",
+    "icon_sample": "Load a sample dataset",
+    "icon_zoom": "**Zoom** this view. Wheel, drag, Esc closes.",
+    "max": [
+      "**Max** — upper end of the colour stretch (Plan KDE units).",
+      "Same fraction of each view’s own KDE peak on Plan, Longitudinal and Transversal.",
+      "Cells above Max keep the top colour (crest stays filled)."
+    ],
+    "max_2": [
+      "**Max** — upper end of the colour stretch (**Count**).",
+      "Counts above Max keep the top colour."
+    ],
+    "measure": [
+      "Measure **distance between two points** on a 2D view.",
+      "Click **Measure**, then **A** and **B** on Plan, Longitudinal or Transversal. You can switch view at any time (starts a new pair there). Distance is in **real metres** (Stretch Z does not change the value). **Esc** or click **Measure** again to stop. Middle-drag still pans."
+    ],
+    "min": [
+      "**Min** — lower end of the colour stretch (Plan KDE units).",
+      "Same fraction of each view’s own KDE peak on Plan, Longitudinal and Transversal.",
+      "Cells below Min are not painted."
+    ],
+    "min_2": [
+      "**Min** — lower end of the colour stretch (**Count**).",
+      "Cells / classes below Min are not emphasised."
+    ],
+    "op": "Opacity of painted **raster cells**. **100%** = solid; empty stays clear.",
+    "point_dpi": [
+      "Screen **mm → px** reference (does not change paper mm).",
+      "**Auto** = 96 DPI (default). Lower DPI → smaller on-screen points."
+    ],
+    "point_info": [
+      "Hover a point to show a card with its attributes",
+      "(coordinates, material, quadre, …).",
+      "On a **refit** vertex: id, name, n and that node’s X/Y/Z."
+    ],
+    "point_info_large": [
+      "Excavation points: show **all** attributes on the card.",
+      "Off: a short preferred list (id, quadre, material, P1, …).",
+      "Refits: a remounting pill (name, n, each vertex as [x,y,z])",
+      "instead of the hovered node’s X/Y/Z."
+    ],
+    "point_shape": [
+      "**Point model** — default marker for values without a .colors shape.",
+      "A loaded .colors file (Load colours…) can set a shape per group value.",
+      "Changing Model does not override shapes already set in that file."
+    ],
+    "point_shape_2": "**Point model** — same as the main dock.",
+    "profile_csv": "Save **profile** as CSV.",
+    "profile_new": "Clear the current profile and start again: **Pick A**, then **Pick B** on Plan.",
+    "profile_projection": [
+      "**Projection** for Profile LONG / TRANS (Resources, while Profile is engaged).",
+      "**On = Local** — LONG = distance along A→B (U) × Z; TRANS = perpendicular offset (V) × Z. TRANS width ≈ Wide.",
+      "**Off = Hybrid** — LONG / TRANS use site Plan X or Y (dominant / other axis), same tick style as Planta."
+    ],
+    "profile_to_qgis": "Add **profile** to QGIS as memory layer.",
+    "refits_to_qgis": [
+      "Add **refits** for one view (or all three) to QGIS as memory layers,",
+      "each with the matching **excavation records** layer so remountings are not orphaned.",
+      "Same geometry as the Plan / LONG / TRANS panes (Group chips and filters apply)."
+    ],
+    "res_to_qgis": [
+      "Add the current mosaic content to the QGIS project as temporary memory layers.",
+      "**Full data** — complete excavation table (filters ignored).",
+      "**Plan / LONG / TRANS** — what the active mode shows in each pane (General points, Profile sections, or Refits + records).",
+      "In **Density**: Plan KDE GeoTIFF (± isolines), or Density grid layers when the grid is On.",
+      "Save as GeoPackage / GeoTIFF yourself if you need them after closing QGIS."
+    ],
+    "profile_wide": [
+      "**Wide** — full width of the profile strip on Plan, in **centimetres**, measured perpendicular to A→B.",
+      "Points are kept by their **XY** position only (all depths Z are included)."
+    ],
+    "radius": "Kernel bandwidth. Unit: **metres (m)**. Larger = smoother.",
+    "recalc_angles": [
+      "Recalculate **G_orientacio** and **G_pendent** from the P2→P3 axis (improved method).",
+      "Overwrites existing values. Rows without a vector axis are skipped."
+    ],
+    "redraw": [
+      "**Redraw:** close **Density** and **Profile** and show the loaded data.",
+      "Also clears the Find **green ring** (keeps the query).",
+      "Does not clear A/B, group filters, or General options.",
+      "Opening the General tab alone leaves Density/Profile as they are."
+    ],
+    "refit_arrow": [
+      "End-arrow **size** (mm, free). **0** = no visible head",
+      "even when Direction is on."
+    ],
+    "refit_chip": "Refit **{label}** (id {rid})",
+    "refit_direction": [
+      "**Direction** — filled arrow in the **refit colour** at the end",
+      "of every branch (order in the file; ``/`` separates branches).",
+      "Does **not** remove any element marker. **Off** = hide arrows."
+    ],
+    "refit_line": [
+      "Stroke for remounting polylines: **Line**, **Dots**,",
+      "**Dash**, or **Dash-dot**."
+    ],
+    "refit_node": [
+      "**Nodes** — marker on **every** remounting element from the file.",
+      "Same shapes as General → Point → Model. **None** = no markers."
+    ],
+    "refit_node_black": [
+      "**Black** — paint the **whole** remounting monochrome",
+      "(line, nodes and Direction arrow): **black** in Light,",
+      "**white** in Dark. **Off** by default."
+    ],
+    "refit_node_dim": "**Dim** — size of each element marker (mm).",
+    "refit_width": "Stroke **width** of remounting polylines (mm).",
+    "refits_all": "Show **every** refit.",
+    "refits_load": [
+      "Load a **``.refits``** file (id|name|points).",
+      "Branches: separate directed chains with ``/``.",
+      "Polylines are drawn on Plan, Long and Trans. They never enter Density (KDE)."
+    ],
+    "refits_none": "Hide **every** refit.",
+    "refits_on": [
+      "**On** — project loaded remountings on Plan, Long, Trans and 3D.",
+      "**Off** — hide them without unloading the file."
+    ],
+    "structures_load": [
+      "Load a **``.structures``** file (id|name|kind|points).",
+      "Points: **x,y,z** or **x,y** (Z defaults to 0).",
+      "Optional columns: **color**, **fill**, **fill_opacity**, **width**, **line_style**, **zmin**/**zmax** (vertical depth), **basin**.",
+      "**line** = polyline; **curve** = Catmull-Rom spline through controls; **area** = polygon (dense rings are also Catmull-smoothed on draw).",
+      "**zmin**/**zmax** extrude areas as prisms (or flat-bottom basins when **basin=1**) and lines/curves as vertical curtains (Plan stays flat).",
+      "Never enters Density (KDE)."
+    ],
+    "structures_save_styles": [
+      "Write the loaded structures **and effective styles** to a **``.structures``** file.",
+      "Bakes Edit / tab styles into the file seed (explicit save — never automatic).",
+      "After save, session overrides for those styles are cleared."
+    ],
+    "structures_none": "Hide **every** structure.",
+    "structures_all": "Show **every** loaded structure.",
+    "structures_on": [
+      "**On** — project loaded structures on Plan (and line structures on Long/Trans).",
+      "**Off** — hide them without unloading the file."
+    ],
+    "structure_chip": [
+      "Structure **{label}** (id {rid}).",
+      "Click to show/hide. Also selects it in **Edit** below."
+    ],
+    "structure_line": [
+      "Stroke pattern: **Line**, **Dots**, **Dash**, or **Dash-dot**.",
+      "Applies to **line** structures and to the **outline** of area structures",
+      "(fill stays solid; use **Fill** for area opacity).",
+      "Default for all structures; **Edit** can override one structure."
+    ],
+    "structure_width": "Default stroke width in **mm** (lines and area outlines). **Edit** can override one structure.",
+    "structure_fill": "Default fill opacity for **area** structures on Plan (0 = outline only, 1 = opaque). File **fill_opacity** or **Edit** override this.",
+    "structure_black": [
+      "**Black** — draw structures in monochrome ink",
+      "(black on Light, white on Dark)."
+    ],
+    "structure_edit": [
+      "Choose which structure the **Edit** controls apply to.",
+      "Chips still show/hide; picking a chip also selects it here."
+    ],
+    "structure_inspect_colour": "Colour for the structure chosen in **Edit** (session override; does not rewrite the file).",
+    "structure_inspect_fill": "Fill on/off for the structure in **Edit** (**area** on Plan; extruded **line**/**curve** ribbon faces in 3D).",
+    "structure_inspect_opacity": "Fill opacity for the structure in **Edit** (0…1).",
+    "structure_inspect_width": "Stroke width for the structure in **Edit** (mm).",
+    "structure_inspect_reset": "Clear session style overrides for the structure in **Edit** (back to file seed + tab defaults).",
+    "reset": [
+      "**Reset view:** all groups, full XYZ range, default sizes,",
+      "Draw → Points, Adaptive off, **Flip H/V** off, and **re-fit** the three canvases.",
+      "Does not change Density settings or Dark/Light."
+    ],
+    "size": [
+      "**Size** — real-size **box** from **llarg / ample / gruix** (mm).",
+      "**P1** = centre of the base on the ground; **P2→P3** = long axis",
+      "of that base face. **gruix** rises from the base into the object.",
+      "Orientation from **G_orientacio** / **G_pendent** (or the vector);",
+      "without angles/vector, axis-aligned footprint on P1.",
+      "Requires those dim fields (or EN synonyms / sample long·large·depth)."
+    ],
+    "size_2": "Point diameter in **mm** on paper (range **0–10**). On screen: **mm → px** using the **DPI** selector beside Point model (Auto = 96)",
+    "size_3": [
+      "Point diameter in **mm** on paper (range **0–10**).",
+      "Same control as the main Point size — changes all views."
+    ],
+    "size_transparent": [
+      "**Transparent** — when **Size** is On, draw the boxes with a",
+      "semi-transparent fill so overlaps stay readable.",
+      "**Off** (default): opaque fills on screen and on export.",
+      "Export follows this switch whenever Size is On."
+    ],
+    "square_grid": [
+      "**Archaeological squares** from the **quadre** field (e.g. R16): letter on Y, number on X, at cell centres.",
+      "Needs a valid quadre that matches the metre coordinates. Not the metric metre grid (**Axis grid**)."
+    ],
+    "step": [
+      "**Step** — class interval between **Min** and **Max** (KDE, or find Count when Count units is On).",
+      "Sets **Isolines** ≈ (Max − Min) / Step ({lo}–{hi}). Type a value and press Enter.",
+      "If Step is so small that Isolines would exceed the maximum, Step is raised to (Max − Min) / max Isolines. Changing Isolines or Min/Max updates Step to (Max − Min) / Isolines."
+    ],
+    "style": [
+      "Load a **.colors** file.",
+      "See help for **.colors** file format"
+    ],
+    "style_clear": [
+      "Drop the loaded **``.colors``** book and restore auto / layer colours",
+      "with the current Point model."
+    ],
+    "to_qgis": [
+      "Add the **full** loaded table to the QGIS project as a temporary **memory** point layer",
+      "(all attributes; current plugin filters are ignored).",
+      "Save it yourself (GeoPackage…) if you need it after closing QGIS.",
+      "Also available under Resources → **To QGIS** → Full data."
+    ],
+    "vector_fixed": [
+      "**Fixed** vector length. **On** = all shafts the same Length (cm).",
+      "**Off** = real P2–P3 size in metres.",
+      "Arrow **sense** uses the improved method (adaptive flip from inclination): geometric axis is still P2→P3 after import."
+    ],
+    "vector_len": [
+      "Shaft length when **Fixed** is on. Unit: **centimetres** (map).",
+      "Centred on P1 when present; direction follows the improved orientation sense. Arrow-head size stays under Arrow size."
+    ],
+    "view_table": [
+      "Open a **table window** with **all fields** for every Find match.",
+      "Use this for a holistic view of the result set (not one record at a time).",
+      "Click a row in that window to highlight the point on the plots.",
+      "Clear the **Query** field to drop the hit list and green ring."
+    ],
+    "width": "Isoline stroke. Unit: **mm**. Range **0–1**.",
+    "z_step": [
+      "**Z** tick / grid spacing on sections (real metres).",
+      "**Auto** picks a cm-friendly step from the visible range. Not the same as Stretch Z."
+    ],
+    "z_stretch": [
+      "Vertical exaggeration. **1** = true scale;",
+      "**2** = Z drawn twice as tall as X/Y, etc."
+    ],
+    "z_stretch_2": [
+      "Exaggerate **height (Z)** on Longitudinal and Transversal only — Plan stays 1∶1.",
+      "Both sections use the same Factor; a long trench and a narrow width may look different.",
+      "Applies on screen, zoom windows and PNG export. Axis labels stay in **real** metres."
+    ],
+    "z_stretch_reset": "Set Factor back to **1** (true vertical scale).",
+    "last_ok": [
+      "Reload the **last** CSV / spreadsheet used with this plugin.",
+      "Also restores saved display settings when possible."
+    ],
+    "last_missing": [
+      "Reload the **last** CSV / spreadsheet used with this plugin.",
+      "No saved file yet, or the file is missing."
+    ],
+    "filter_bound": [
+      "**{axis}** bound in **metres (m)**.",
+      "Enter a value and press Enter. Inside the data range moves the handle; outside snaps that handle to its start."
+    ],
+    "filter_range": [
+      "Keep objects on **{axis}** in this range.",
+      "Unit: **metres (m)**, layer coordinates."
+    ],
+    "dens_peak_count": "**Plan Count peak = {n}** — densest Density-grid cell (finds/records). Same definition as Resources → Density grid → Metric → Count.",
+    "dens_peak_kde": "**Plan KDE peak = {peak}** — densest raster cell on the Plan grid (kernel intensity there). Not a find count; not the Auto Max value (Auto Max ≈ 98% and is usually lower).",
+    "dens_min_auto_count": "**Auto:** Min = 0.",
+    "dens_max_auto_count": "**Auto:** Max = peak find Count on the Plan grid.",
+    "dens_min_auto_kde": "**Auto:** Min ≈ 2% of positive Plan cells.",
+    "dens_max_auto_kde": "**Auto:** Max ≈ 98% of positive Plan cells (soft peak so the fabric stays visible).",
+    "density_scale_legend": "**Density** colour scale. Each colour step is labelled with its value.",
+    "dens_custom_colours": [
+      "**Custom** density ramp: choose start and end colours.",
+      "**Cloud** interpolates between them; **Bands** samples the same ramp into fixed classes (Levels)."
+    ],
+    "sample_dataset": "Load bundled **sample.csv** (switches type to CSV).",
+    "view3d_draw_vectors": [
+      "**P2→P3** geometric axis after import (legacy P1→P2 if P3 missing).",
+      "Arrow **sense** uses the improved method (adaptive flip from inclination)."
+    ],
+    "view3d_size_label": "Point radius (**px**).",
+    "view3d_size_slider": "Point radius. Unit: **px**. Fine below 4; max **10**.",
+    "view3d_arrow_label": "Arrow-head size (**mm**).",
+    "view3d_arrow_slider": "Arrow-head size. Unit: **mm**.",
+    "view3d_axes": [
+      "**Screen:** XYZ triad at the model origin.",
+      "Does not control the export corner compass (see **Compass**)."
+    ],
+    "view3d_box": [
+      "**Data box** wireframe (X/Y/Z colours).",
+      "Shown in this window **and** included on paper export when On."
+    ],
+    "view3d_labels": [
+      "**Box edges:** side length (m) + metre ticks on the three front edges.",
+      "Screen **and** paper export. Requires **Box** On."
+    ],
+    "view3d_compass": [
+      "**Export only:** metre-scaled XYZ compass in a **framed panel** under the plot (outside the drawing area).",
+      "Independent of **Axes** (screen triad)."
+    ],
+    "view3d_fit": "**Fit** the view to the data (after orbit / pan / zoom).",
+    "view3d_export": "Export a **paper** figure (PNG/SVG). Respects **Box**, **Labels** and **Compass** switches; title/legend in the dialog.",
+    "view3d_close": "**Close** this 3D window.",
+    "language": [
+      "**Language** — UI strings from ``msg/<code>.json``.",
+      "Copy ``en.json`` to another code (e.g. ``ca.json``) and translate values.",
+      "Incomplete keys fall back to English. Quality and accuracy are the translator’s / user’s responsibility."
+    ]
+  },
+  "plugin": {
+    "toolbar_tip": "<b>ARSYSplot</b>: plans and profiles",
+    "whats_this": "Plan, longitudinal and transversal views of excavation XYZ points, with group filters, kernel density and a 3D scatter. Opens its own window (not the QGIS map)."
+  },
+  "busy": {
+    "default": "ARSYSplotQGIS working",
+    "paper_density": "ARSYSplotQGIS: paper density",
+    "loading_last": "ARSYSplotQGIS: loading last file",
+    "writing_gpkg": "ARSYSplotQGIS: writing GeoPackage",
+    "reading_gpkg": "ARSYSplotQGIS: reading GeoPackage",
+    "importing": "ARSYSplotQGIS: importing table",
+    "loading_sample": "ARSYSplotQGIS: loading sample",
+    "reading_layer": "ARSYSplotQGIS: reading layer",
+    "sending_layer": "ARSYSplotQGIS: sending layer to QGIS",
+    "sending_density": "ARSYSplotQGIS: sending density to QGIS",
+    "sending_density_grid": "ARSYSplotQGIS: sending density grid to QGIS",
+    "sending_profile": "ARSYSplotQGIS: sending profile sections to QGIS",
+    "sending_refits": "ARSYSplotQGIS: sending refits to QGIS",
+    "sending_structures": "ARSYSplotQGIS: sending structures to QGIS",
+    "indexing": "ARSYSplotQGIS: indexing points",
+    "reindexing": "ARSYSplotQGIS: reindexing groups",
+    "density": "ARSYSplotQGIS: density",
+    "view3d": "ARSYSplotQGIS: 3D view"
+  }
+}

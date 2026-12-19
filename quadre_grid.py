@@ -239,3 +239,53 @@ def formatters_from_layer(layer, max_features=20000):
             continue
         pts.append((x, y, text))
     return build_formatters(pts)
+
+
+def formatters_from_cloud(cloud, mask=None, max_points=20000):
+    """Build Archeo formatters from ``PointCloudStore`` quadre + XY.
+
+    Used when the dock source is a lean shell (no features) so
+    ``formatters_from_layer`` cannot sample excavation squares.
+    """
+    if cloud is None or getattr(cloud, "n", 0) < 1:
+        return None
+    cols = getattr(cloud, "find_cols", None) or {}
+    q_key = None
+    for key in cols:
+        if str(key).lower().strip() in (
+            "quadre",
+            "square",
+            "carre",
+            "cuadrado",
+            "cuadro",
+            "quadrato",
+            "quadrat",
+        ):
+            q_key = key
+            break
+    if q_key is None:
+        return None
+    qarr = cols[q_key]
+    try:
+        import numpy as np
+    except ImportError:
+        return None
+    if mask is not None:
+        idx = np.flatnonzero(mask)
+    else:
+        idx = np.arange(int(cloud.n), dtype=np.int64)
+    pts = []
+    for i in idx:
+        i = int(i)
+        if len(pts) >= int(max_points):
+            break
+        text = _attr_text(qarr[i])
+        if not text:
+            continue
+        try:
+            x = float(cloud.x[i])
+            y = float(cloud.y[i])
+        except (TypeError, ValueError, IndexError):
+            continue
+        pts.append((x, y, text))
+    return build_formatters(pts)

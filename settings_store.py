@@ -32,6 +32,10 @@ def load_state():
         data = json.loads(raw)
     except (TypeError, ValueError, json.JSONDecodeError):
         return None
+    # Older / double-wrapped payloads: JSON string of a JSON object.
+    if isinstance(data, str):
+        with suppress(TypeError, ValueError, json.JSONDecodeError):
+            data = json.loads(data)
     if not isinstance(data, dict):
         return None
     return data
@@ -46,9 +50,10 @@ def save_state(data):
     payload = dict(data)
     payload["v"] = STATE_VERSION
     try:
-        s.setValue(STATE_KEY, json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+        text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     except (TypeError, ValueError):
-        pass
+        return
+    s.setValue(STATE_KEY, text)
 
 
 def load_geometry():

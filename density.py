@@ -8,6 +8,7 @@ only — never the fill surface.
 from contextlib import suppress
 import math
 import os
+import shutil
 import tempfile
 
 from qgis.core import (
@@ -17,11 +18,15 @@ from qgis.core import (
     QgsGeometry,
     QgsGradientColorRamp,
     QgsLineSymbol,
+    QgsMapLayer,
     QgsProcessingFeedback,
-    QgsSimpleLineSymbolLayer,
+    QgsProject,
     QgsRasterBandStats,
+    QgsRasterFileWriter,
     QgsRasterLayer,
+    QgsRasterPipe,
     QgsRasterShader,
+    QgsSimpleLineSymbolLayer,
     QgsSingleBandPseudoColorRenderer,
     QgsSingleSymbolRenderer,
     QgsUnitTypes,
@@ -38,6 +43,7 @@ from qgis.PyQt.QtGui import (
     QPixmap,
 )
 
+from .i18n_ui import t
 from .layers import keep_private, release_private
 
 KERNELS = (
@@ -364,9 +370,9 @@ def map_clip(user_min, user_max, ref_limits, dest_limits):
         vmin  = f_min * dest_peak
         vmax  = f_max * dest_peak
 
-    Auto Max on the plan (user_max == ref_peak) therefore opens the peak on
-    every section. Absolute KDE units are not shared across views — only the
-    fraction of each local peak is.
+    Soft Auto Max (~98% of positive plan cells) therefore maps to the same
+    fraction of each local peak; crest cells above that Max keep the top
+    colour class. Absolute KDE units are not shared across views.
     """
     if dest_limits is None:
         return user_min, user_max
@@ -504,22 +510,26 @@ def _resampling_method(*names):
     return None
 
 
+# Isolines / colour-class count (Options → Density → Isolines).
+ISOLINES_MIN = 3
+ISOLINES_MAX = 100
+
+
 def _class_count(levels):
     try:
         n = int(levels)
     except (TypeError, ValueError):
         n = 8
-    return max(3, min(16, n))
+    return max(ISOLINES_MIN, min(ISOLINES_MAX, n))
 
 
 def _density_spec(vmin, vmax, levels, dmax=None):
     """Shared class breaks for the KDE raster shader and isoline levels.
 
-    Matches QGIS Layer Styling → Singleband pseudocolor → Discrete →
-    Equal interval → classifyColorRamp(): the last class upper bound is
-    +inf so the peak cell is always coloured. Isolines use every finite
-    class edge that is painted (first class included) — never a contour at
-    the data peak when Max = peak.
+    Max is a saturate stretch: equal-interval classes run Min→Max, and the
+    last Discrete class is always open (+inf) so crest cells above Max keep
+    the top colour (never a transparent hole). When Max ≈ peak, omit the
+    last finite isoline so no ring frames the tip.
     """
     vmin = max(0.0, float(vmin))
     vmax = max(vmin, float(vmax))
@@ -532,17 +542,15 @@ def _density_spec(vmin, vmax, levels, dmax=None):
     else:
         dmax = float(dmax)
     # Max counts as "at peak" within half a class (spinbox / float / map_clip).
-    # A stricter 0.99 rule left open_top False with Max slightly under dmax:
-    # transparency then punched ONLY the global tip — secondary peaks looked fine.
     peak_slop = max(interval * 0.5, abs(dmax) * 1e-4, 1e-9)
     open_top = (dmax - vmax) <= peak_slop
     # Class uppers (e.g. 55 for band 0–55). Never skip the first upper.
     isolines = [float(b) for b in breaks if b > interval * 1e-6]
     if open_top and isolines:
-        # Drop the boundary of the open last class: that ring frames the hole
-        # when the global tip fails to paint.
+        # Drop the open last-class edge: a ring at the data peak is noise.
         isolines = isolines[:-1]
     if not open_top and (not isolines or abs(isolines[-1] - vmax) > interval * 0.05):
+        # Soft Max: draw the stretch ceiling; crest above Max stays painted.
         isolines.append(float(vmax))
     if not isolines:
         isolines = [float(vmin + interval)]
@@ -563,7 +571,8 @@ def _density_spec(vmin, vmax, levels, dmax=None):
         'breaks': breaks,
         'isolines': isolines,
         'open_top': open_top,
-        'paint_max': dmax if open_top else vmax,
+        # Always classify to Max; crest paint uses +inf last class.
+        'paint_max': vmax,
     }
 
 
@@ -636,7 +645,9 @@ def _run(alg_ids, params):
     for alg in alg_ids:
         try:
             return processing.run(alg, params, feedback=feedback)
-        except (AttributeError, RuntimeError, TypeError, ValueError, OSError) as exc:
+        except Exception as exc:
+            # QgsProcessingException is a plain Exception in PyQGIS — must not
+            # fall through uncaught or Density leaves Draw stuck on None.
             last = exc
     if last is not None:
         raise last
@@ -668,12 +679,12 @@ def build_heatmap(point_layer, radius, pixel, kernel=0, for_paper=False):
     }
     try:
         result = _run(_HEATMAP_IDS, params)
-    except (AttributeError, RuntimeError, TypeError, ValueError, OSError):
+    except Exception:
         alt = dict(params)
         alt['KERNEL'] = KERNELS[kernel][0]
         try:
             result = _run(_HEATMAP_IDS, alt)
-        except (AttributeError, RuntimeError, TypeError, ValueError, OSError):
+        except Exception:
             result = _run(_HEATMAP_IDS, {
                 'INPUT': point_layer,
                 'RADIUS': radius,
@@ -690,6 +701,13 @@ def build_heatmap(point_layer, radius, pixel, kernel=0, for_paper=False):
         return None
     with suppress(AttributeError, RuntimeError, TypeError, ValueError):
         rlayer.reload()
+    # Heatmap temp files sometimes omit SRS; inherit from the point layer so
+    # isolines (often shapefiles without .prj) and the raster share one CRS.
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        if not rlayer.crs().isValid():
+            crs = point_layer.crs()
+            if crs is not None and crs.isValid():
+                rlayer.setCrs(crs)
     rlayer.setCustomProperty('arsysplotqgis', 'density-raster')
     rlayer.setCustomProperty('arsysplotqgis_cell', '%.8g' % float(pixel))
     rlayer.setCustomProperty('arsysplotqgis_radius', '%.8g' % float(radius))
@@ -721,11 +739,13 @@ def _store_limits(rlayer, limits):
     if rlayer is None or not limits:
         return
     with suppress(AttributeError, RuntimeError, TypeError, ValueError):
-        rlayer.setCustomProperty(_LIMITS_KEY, '%.12g|%.12g|%.12g|%d' % (
+        cut_high = limits.get('cut_high', limits.get('max'))
+        rlayer.setCustomProperty(_LIMITS_KEY, '%.12g|%.12g|%.12g|%d|%.12g' % (
             float(limits['min']),
             float(limits['max']),
             float(limits['cut_low']),
             int(limits.get('n') or 0),
+            float(cut_high),
         ))
 
 
@@ -741,12 +761,17 @@ def _load_limits(rlayer):
     if len(parts) < 3:
         return None
     try:
-        return {
+        vmax = float(parts[1])
+        out = {
             'min': float(parts[0]),
-            'max': float(parts[1]),
+            'max': vmax,
             'cut_low': float(parts[2]),
             'n': int(float(parts[3])) if len(parts) > 3 else 0,
+            'cut_high': float(parts[4]) if len(parts) > 4 else vmax,
         }
+        if out['cut_high'] <= out['cut_low']:
+            out['cut_high'] = vmax
+        return out
     except (TypeError, ValueError):
         return None
 
@@ -766,18 +791,25 @@ def _set_user_nodata(provider, ranges):
         provider.setUserNoDataValue(1, list(ranges or []))
 
 
-def raster_limits(rlayer, lower_frac=0.02):
-    """Raw KDE min/max and 2 percent cut. Cached before any Min clip / no-data."""
+def raster_limits(rlayer, lower_frac=0.02, upper_frac=0.02):
+    """Raw KDE min/max plus soft Auto cuts. Cached before any Min clip / no-data.
+
+    ``cut_low`` ≈ lower percentile of positive cells (default 2%).
+    ``cut_high`` ≈ upper percentile (default 98%) so a local crest (e.g. a
+    compact hearth) saturates the top class without compressing the rest of
+    the fabric into the bottom of the colour ramp. Absolute ``max`` remains
+    the true peak cell.
+    """
     cached = _load_limits(rlayer)
     if cached is not None:
         return cached
-    measured = _measure_raster_limits(rlayer, lower_frac)
+    measured = _measure_raster_limits(rlayer, lower_frac, upper_frac)
     if measured is not None:
         _store_limits(rlayer, measured)
     return measured
 
 
-def _measure_raster_limits(rlayer, lower_frac=0.02):
+def _measure_raster_limits(rlayer, lower_frac=0.02, upper_frac=0.02):
     """Read the KDE once, ignoring the current Min no-data mask."""
     if rlayer is None:
         return None
@@ -852,14 +884,26 @@ def _measure_raster_limits(rlayer, lower_frac=0.02):
         if vmin_pos is None or vmin_pos < 0.0:
             vmin_pos = 0.0
         cut_low = vmin_pos
+        cut_high = vmax
         if samples:
             samples.sort()
-            frac = max(0.0, min(0.49, float(lower_frac)))
-            k = int(round((len(samples) - 1) * frac))
-            cut_low = float(samples[max(0, min(k, len(samples) - 1))])
+            lo = max(0.0, min(0.49, float(lower_frac)))
+            hi = max(0.0, min(0.49, float(upper_frac)))
+            k_lo = int(round((len(samples) - 1) * lo))
+            k_hi = int(round((len(samples) - 1) * (1.0 - hi)))
+            cut_low = float(samples[max(0, min(k_lo, len(samples) - 1))])
+            cut_high = float(samples[max(0, min(k_hi, len(samples) - 1))])
             if cut_low >= vmax:
                 cut_low = vmin_pos
-        return {'min': vmin_pos, 'max': vmax, 'cut_low': cut_low, 'n': n_pos}
+            if cut_high <= cut_low:
+                cut_high = vmax
+        return {
+            'min': vmin_pos,
+            'max': vmax,
+            'cut_low': cut_low,
+            'cut_high': cut_high,
+            'n': n_pos,
+        }
     finally:
         _set_user_nodata(provider, saved)
 
@@ -890,42 +934,33 @@ def _clear_provider_user_nodata(rlayer):
 
 
 def _hide_outside_stretch(renderer, vmin, vmax, open_top):
-    """Hide cells below Min only.
+    """Hide every cell strictly below Min (including negative overshoot).
 
-    Never use transparency for "above Max": that punches only the global
-    peak tip and leaves secondary peaks painted (exactly the X/Z symptom).
-    Intentional Max < peak is handled by a finite last class + shader clip.
+    Cubic zoom-in / on-the-fly reprojection can invent thin **negative**
+    skirts just outside the KDE compact support. Hiding only ``[0, Min)``
+    left those negatives in the lowest class colour — a detached green
+    corona around the blob. Hide ``(-∞, Min)`` instead so Min itself stays
+    in the first painted class.
+
+    Never punch "above Max" with transparency or a finite last class —
+    Max saturates into the top colour via ``_force_open_last_class``.
     """
     from qgis.core import QgsRasterTransparency
     if renderer is None:
         return
-    lo = max(0.0, float(vmin))
-    pixels = [_transparent_range(0.0, lo, True, False)]
+    _ = (vmax, open_top)  # API compat; only Min drives transparency.
+    try:
+        lo = float(vmin)
+    except (TypeError, ValueError):
+        lo = 0.0
+    if not math.isfinite(lo):
+        lo = 0.0
+    # Open-ended below Min (includeMaximum=False → Min stays visible).
+    pixels = [_transparent_range(-1e30, lo, True, False)]
     trans = QgsRasterTransparency()
     with suppress(AttributeError, RuntimeError, TypeError, ValueError):
         trans.setTransparentSingleValuePixelList(pixels)
         renderer.setRasterTransparency(trans)
-
-
-def _apply_max_clip(renderer, vmax):
-    """When Max is below the peak: close the last class at Max and clip above."""
-    if renderer is None:
-        return
-    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
-        shader = renderer.shader()
-        fn = shader.rasterShaderFunction() if shader is not None else None
-        if fn is None:
-            return
-        items = list(fn.colorRampItemList() or [])
-        if not items:
-            return
-        last = items[-1]
-        items[-1] = QgsColorRampShader.ColorRampItem(
-            float(vmax), last.color, '%.4g' % float(vmax),
-        )
-        fn.setColorRampItemList(items)
-        fn.setClip(True)
-        fn.setMaximumValue(float(vmax))
 
 
 def _clip_range(rlayer, clip_min=None, clip_max=None):
@@ -1066,12 +1101,9 @@ def style_heatmap(rlayer, opacity=0.7, scheme='viridis', levels=8,
         renderer.setShader(shader)
 
     if fill != 'cloud':
-        if open_top:
-            _force_open_last_class(renderer)
-        else:
-            # User Max clearly below peak: clip the tip on purpose (all peaks
-            # above Max hide — not via transparency, which only nuked the tip).
-            _apply_max_clip(renderer, vmax)
+        # Soft Auto Max (and any Max < peak) stretches the ramp; crest cells
+        # above Max must share the top class — never clip to transparent.
+        _force_open_last_class(renderer)
     _hide_outside_stretch(renderer, vmin, vmax, open_top)
     rlayer.setRenderer(renderer)
     # Always bilinear/cubic on a fine grid: Discrete class edges get ~1 px of
@@ -1135,6 +1167,346 @@ def _raster_gdal_path(rlayer):
     return path if path else ''
 
 
+def _gdal_create_copy(src_path, out_path):
+    """GDAL CreateCopy of a KDE GeoTIFF (same GeoTransform + SRS)."""
+    if not src_path or not out_path:
+        return False
+    try:
+        from osgeo import gdal
+        gdal.UseExceptions()
+    except ImportError:
+        return False
+    src = None
+    dst = None
+    try:
+        src = gdal.Open(src_path)
+        if src is None:
+            return False
+        driver = gdal.GetDriverByName('GTiff')
+        if driver is None:
+            return False
+        dst = driver.CreateCopy(out_path, src, strict=0)
+        return dst is not None and os.path.isfile(out_path)
+    except (AttributeError, RuntimeError, TypeError, ValueError, OSError):
+        return False
+    finally:
+        dst = None
+        src = None
+
+
+def _painted_vmin(rlayer):
+    """Min currently painted on the styled Plan raster (classificationMin).
+
+    Returns ``0.0`` when Min is zero so publish can still burn negative
+    resample skirts; ``None`` only when no Min is known.
+    """
+    if rlayer is None:
+        return None
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        rend = rlayer.renderer()
+        if rend is not None and hasattr(rend, 'classificationMin'):
+            val = float(rend.classificationMin())
+            if math.isfinite(val) and val >= 0.0:
+                return val
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        raw = rlayer.customProperty('arsysplotqgis_iso_min')
+        if raw not in (None, ''):
+            val = float(raw)
+            if math.isfinite(val) and val >= 0.0:
+                return val
+    return None
+
+
+def _burn_below_min_nodata(path, vmin):
+    """Bake Plan Min into the GeoTIFF: cells below Min become NoData.
+
+    The private KDE file still holds the raw field; To QGIS must ship the
+    *painted* surface. Otherwise project-canvas OTFR + cubic/bilinear
+    invents negative skirts that paint as the lowest class (corona).
+    When Min is 0, still burn strict negatives from resampling overshoot.
+    """
+    if not path or vmin is None:
+        return False
+    try:
+        floor = float(vmin)
+    except (TypeError, ValueError):
+        return False
+    if not math.isfinite(floor) or floor < 0.0:
+        return False
+    try:
+        from osgeo import gdal
+        import numpy as np
+        gdal.UseExceptions()
+    except ImportError:
+        return False
+    ds = None
+    try:
+        ds = gdal.Open(path, gdal.GA_Update)
+        if ds is None:
+            return False
+        band = ds.GetRasterBand(1)
+        if band is None:
+            return False
+        arr = band.ReadAsArray()
+        if arr is None:
+            return False
+        nodata = band.GetNoDataValue()
+        if nodata is None or not math.isfinite(float(nodata)):
+            nodata = -9999.0
+            band.SetNoDataValue(float(nodata))
+        # Min > 0: hide below Min (includes negatives). Min == 0: negatives only.
+        if floor > 0.0:
+            mask = np.isfinite(arr) & (arr < floor)
+        else:
+            mask = np.isfinite(arr) & (arr < 0.0)
+        if not np.any(mask):
+            return True
+        out = np.array(arr, copy=True)
+        out[mask] = float(nodata)
+        band.WriteArray(out)
+        band.FlushCache()
+        ds.FlushCache()
+        return True
+    except (AttributeError, RuntimeError, TypeError, ValueError, OSError):
+        return False
+    finally:
+        ds = None
+
+
+def _write_density_raster_copy(rlayer, out_path):
+    """Durable GeoTIFF of the private KDE raster (raw cells, unchanged SRS)."""
+    provider = rlayer.dataProvider() if rlayer is not None else None
+    if provider is None:
+        raise ValueError(t("density.no_provider"))
+    src = _raster_gdal_path(rlayer)
+    if src and os.path.isfile(src):
+        if _gdal_create_copy(src, out_path):
+            return out_path
+        shutil.copy2(src, out_path)
+        return out_path
+    pipe = QgsRasterPipe()
+    if not pipe.set(provider.clone()):
+        raise ValueError(t("density.clone_failed"))
+    writer = QgsRasterFileWriter(out_path)
+    width = int(provider.xSize() or 0)
+    height = int(provider.ySize() or 0)
+    if width < 1 or height < 1:
+        raise ValueError(t("density.empty_grid"))
+    # Provider extent = the georef QGIS uses to paint the private layer.
+    extent = provider.extent()
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        if extent is None or extent.isEmpty():
+            extent = rlayer.extent()
+    err = writer.writeRaster(
+        pipe, width, height, extent, rlayer.crs(),
+    )
+    # QgsRasterFileWriter.WriterError: NoError == 0
+    if err not in (0, None):
+        raise ValueError(t("density.geotiff_write_failed"))
+    if not os.path.isfile(out_path):
+        raise ValueError(t("density.geotiff_missing"))
+    return out_path
+
+
+def _sync_contour_crs(layer, rlayer):
+    """Force isoline layer CRS to match the KDE raster (shapefiles often lack .prj)."""
+    if layer is None or rlayer is None:
+        return layer
+    crs = None
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        crs = rlayer.crs()
+    if crs is None or not crs.isValid():
+        return layer
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        layer.setCrs(crs)
+    return layer
+
+
+def _copy_density_display_style(src, dest):
+    """Snapshot private Plan style onto the public layer (props, then renderer)."""
+    if src is None or dest is None:
+        return
+    for key in (
+        _LIMITS_KEY,
+        'arsysplotqgis_cell',
+        'arsysplotqgis_radius',
+        'arsysplotqgis_fill',
+        'arsysplotqgis_scheme',
+        'arsysplotqgis_invert',
+        'arsysplotqgis_levels',
+        'arsysplotqgis_open_top',
+    ):
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            val = src.customProperty(key)
+            if val not in (None, ''):
+                dest.setCustomProperty(key, val)
+    rend = None
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        rend = src.renderer()
+    if rend is not None:
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            dest.setRenderer(rend.clone())
+        # Explicit transparency copy — some QGIS builds drop it on clone.
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            src_trans = rend.rasterTransparency()
+            dst_rend = dest.renderer()
+            if src_trans is not None and dst_rend is not None:
+                from qgis.core import QgsRasterTransparency
+                pixels = list(src_trans.transparentSingleValuePixelList() or [])
+                if pixels:
+                    copied = QgsRasterTransparency()
+                    copied.setTransparentSingleValuePixelList(pixels)
+                    dst_rend.setRasterTransparency(copied)
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        dest.setOpacity(float(src.opacity()))
+    _enable_smooth_resample(dest)
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        dest.setCacheImage(None)
+        dest.triggerRepaint()
+
+
+def _make_public_map_layer(layer):
+    """Clear Private flag and mark as an ARSYSplotQGIS export."""
+    if layer is None:
+        return layer
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        flags = layer.flags()
+        private = getattr(QgsMapLayer.LayerFlag, 'Private', None)
+        if private is not None and (flags & private):
+            layer.setFlags(flags & ~private)
+    layer.setCustomProperty('arsysplotqgis_export', '1')
+    return layer
+
+
+def _stack_isolines_above_raster(project, raster, contour):
+    """Match Plan paint order: isolines above the KDE fill in the legend."""
+    if project is None or raster is None or contour is None:
+        return
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        root = project.layerTreeRoot()
+        r_node = root.findLayer(raster.id())
+        c_node = root.findLayer(contour.id())
+        if r_node is None or c_node is None:
+            return
+        parent = r_node.parent()
+        if parent is None or c_node.parent() != parent:
+            return
+        r_idx = parent.children().index(r_node)
+        c_idx = parent.children().index(c_node)
+        # In the layer tree, lower index = higher on the map.
+        if c_idx > r_idx:
+            cloned = c_node.clone()
+            parent.insertChildNode(r_idx, cloned)
+            parent.removeChildNode(c_node)
+
+
+def publish_density_to_project(rlayer, contour=None, name=None, project=None):
+    """Publish a snapshot of the synchronised Plan pair (painted state).
+
+    Caller must ``restyle_pair`` the Plan pair first. Copies into the project:
+
+    - GeoTIFF of the KDE grid with cells below Plan Min burned to NoData
+      (so project OTFR cannot resurrect transparent skirts as a corona)
+    - clone of the private renderer + opacity + the same smooth resampling
+    - clone of the private isolines (incl. Min edge), stacked above the fill,
+      restyled with paper-black ink (Plan UI ink is white on dark)
+    - same layer CRS on both (file projection untouched)
+
+    Returns ``(raster_layer, contour_layer_or_None)``.
+    """
+    if rlayer is None or not rlayer.isValid():
+        raise ValueError(t("density.no_surface"))
+    project = project or QgsProject.instance()
+    base = (name or rlayer.name() or 'ARSYSplot density').strip()
+    base = base or 'ARSYSplot density'
+    if base.endswith('(QGIS)'):
+        raster_name = base
+        stem = base[:-7].strip()
+        iso_name = (
+            '%s isolines (QGIS)' % stem
+            if stem else 'ARSYSplot isolines (QGIS)'
+        )
+    else:
+        raster_name = '%s density (QGIS)' % base
+        iso_name = '%s isolines (QGIS)' % base
+
+    auth_crs = None
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        auth_crs = rlayer.crs()
+        if auth_crs is not None and not auth_crs.isValid():
+            auth_crs = None
+
+    fd, out_path = tempfile.mkstemp(prefix='arsys_kde_', suffix='.tif')
+    os.close(fd)
+    try:
+        _write_density_raster_copy(rlayer, out_path)
+        _burn_below_min_nodata(out_path, _painted_vmin(rlayer))
+    except (AttributeError, MemoryError, OSError, RuntimeError, TypeError, ValueError):
+        with suppress(OSError):
+            os.remove(out_path)
+        raise
+
+    dest = QgsRasterLayer(out_path, raster_name, 'gdal')
+    if not dest.isValid():
+        with suppress(OSError):
+            os.remove(out_path)
+        raise ValueError(t("density.geotiff_open_failed"))
+    if auth_crs is not None:
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            dest.setCrs(auth_crs)
+
+    # Keep Plan bilinear/cubic: with Min burned to NoData, OTFR cannot
+    # invent a below-Min skirt, and the Min isoline stays readable as the
+    # outer stroke (nearest was flushing fill onto the line).
+    _copy_density_display_style(rlayer, dest)
+
+    _make_public_map_layer(dest)
+    dest.setCustomProperty('arsysplotqgis_export_kind', 'density_raster')
+    dest.setCustomProperty('arsysplotqgis_export_path', out_path)
+    project.addMapLayer(dest, True)
+
+    published_ctr = None
+    want_iso = (
+        contour is not None
+        and contour.isValid()
+        and contour.featureCount() > 0
+    )
+    if want_iso:
+        from .layers import publish_vector_to_project
+
+        published_ctr = publish_vector_to_project(
+            contour, name=iso_name, project=project,
+        )
+        if auth_crs is not None:
+            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                published_ctr.setCrs(auth_crs)
+        else:
+            published_ctr = _sync_contour_crs(published_ctr, dest)
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            published_ctr.setCustomProperty(
+                'arsysplotqgis_export_kind', 'density_isolines',
+            )
+        # Plan isolines use UI ink (white on dark). The project map is light:
+        # keep geometry/width, force paper-black so pale outer rings stay visible.
+        line_w = 0.15
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            raw_w = contour.customProperty('arsysplotqgis_line_width')
+            if raw_w not in (None, ''):
+                line_w = float(raw_w)
+        labels_on = False
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            labels_on = bool(contour.labelsEnabled())
+        style_contours(
+            published_ctr,
+            with_heatmap=True,
+            labels=labels_on,
+            width=line_w,
+            for_paper=True,
+        )
+        _stack_isolines_above_raster(project, dest, published_ctr)
+    return dest, published_ctr
+
+
 def _contour_via_fixed_levels(rlayer, isolines):
     """Build isolines at exact class edges (Min + every finite upper).
 
@@ -1167,7 +1539,7 @@ def _contour_via_fixed_levels(rlayer, isolines):
     if not layer.isValid() or layer.featureCount() < 1:
         _unlink_shapefile(out_path)
         return None
-    return layer
+    return _sync_contour_crs(layer, rlayer)
 
 
 def _unlink_shapefile(path):
@@ -1185,6 +1557,7 @@ def _contour_via_gdal_fl(rlayer, isolines, interval):
         return None
     fl = ' '.join('%.10g' % float(v) for v in isolines)
     # Huge -i so interval alone yields no in-range lines; -fl supplies edges.
+    # OFFSET must be the first requested level — OFFSET=0 emits a 0–Min halo.
     span = max(abs(float(isolines[-1])), abs(float(isolines[0])), float(interval), 1.0)
     params = {
         'INPUT': rlayer,
@@ -1193,7 +1566,7 @@ def _contour_via_gdal_fl(rlayer, isolines, interval):
         'FIELD_NAME': 'ELEV',
         'CREATE_3D': False,
         'IGNORE_NODATA': True,
-        'OFFSET': 0.0,
+        'OFFSET': float(isolines[0]),
         'EXTRA': '-fl %s' % fl,
         'OUTPUT': 'TEMPORARY_OUTPUT',
     }
@@ -1208,7 +1581,7 @@ def _contour_via_gdal_fl(rlayer, isolines, interval):
             result = processing.run('gdal:contour', run_params, feedback=feedback)
             layer = _contour_result_layer(result, name)
             if layer is not None:
-                return layer
+                return _sync_contour_crs(layer, rlayer)
     return None
 
 
@@ -1236,7 +1609,8 @@ def _contour_via_interval(rlayer, isolines, interval):
             result = _run(_CONTOUR_IDS, params)
         except (AttributeError, RuntimeError, TypeError, ValueError, OSError):
             return None
-    return _contour_result_layer(result, rlayer.name() + ' · isolines')
+    layer = _contour_result_layer(result, rlayer.name() + ' · isolines')
+    return _sync_contour_crs(layer, rlayer)
 
 
 def build_contours(rlayer, levels=8, clip_min=None, clip_max=None):
@@ -1257,8 +1631,15 @@ def build_contours(rlayer, levels=8, clip_min=None, clip_max=None):
     if layer is None:
         return None
     layer.setCustomProperty('arsysplotqgis', 'density-contour')
-    layer = _merge_connected_isolines(layer)
-    return _keep_contour_levels(layer, isolines, spec['interval'])
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        layer.setCustomProperty(
+            'arsysplotqgis_iso_min', '%.12g' % float(spec['vmin']),
+        )
+    layer = _merge_connected_isolines(layer, vmin=spec['vmin'])
+    layer = _sync_contour_crs(layer, rlayer)
+    return _keep_contour_levels(
+        layer, isolines, spec['interval'], vmin=spec['vmin'],
+    )
 
 
 def _contour_elev_field(layer):
@@ -1271,31 +1652,109 @@ def _contour_elev_field(layer):
     return ''
 
 
-def _keep_contour_levels(layer, allowed, interval):
-    """Keep only isolines that match the shared class list."""
+def _keep_contour_levels(layer, allowed, interval, vmin=None):
+    """Keep only isolines on the shared class list, never below Min.
+
+    Rebuilds a memory layer — ``deleteFeatures`` on OGR/temp providers can
+    fail silently and leave a below-Min halo in both Plan and To QGIS.
+    """
     if layer is None:
         return None
     field = _contour_elev_field(layer)
     if not field:
         return layer
+    if interval is None or float(interval) <= 0:
+        allowed_f = [float(v) for v in (allowed or [])]
+        if len(allowed_f) >= 2:
+            gaps = [
+                abs(allowed_f[i + 1] - allowed_f[i])
+                for i in range(len(allowed_f) - 1)
+            ]
+            positive = [g for g in gaps if g > 0]
+            interval = min(positive) if positive else 1.0
+        elif allowed_f:
+            interval = max(abs(allowed_f[0]) * 0.01, 1e-6)
+        else:
+            interval = 1.0
     tol = max(float(interval) * 0.02, 1e-9)
-    drop = []
+    floor = None
+    if vmin is not None and math.isfinite(float(vmin)):
+        floor = float(vmin) - tol
+    keep = []
     for feat in layer.getFeatures():
         try:
             val = float(feat[field])
         except (TypeError, ValueError):
-            drop.append(feat.id())
+            continue
+        if not math.isfinite(val):
+            continue
+        if floor is not None and val < floor:
             continue
         if _snap_level(val, allowed, tol) is None:
-            drop.append(feat.id())
-    if drop:
-        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
-            layer.dataProvider().deleteFeatures(drop)
-            layer.updateExtents()
-    if layer.featureCount() < 1:
+            continue
+        keep.append(feat)
+    if not keep:
         return None
-    layer.triggerRepaint()
-    return layer
+    if len(keep) == layer.featureCount():
+        layer.triggerRepaint()
+        return layer
+    crs = None
+    auth = ''
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        crs = layer.crs()
+        if crs is not None and crs.isValid():
+            auth = str(crs.authid() or '')
+    wkb = layer.wkbType()
+    geom_name = 'MultiLineString'
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        from qgis.core import QgsWkbTypes
+        geom_name = QgsWkbTypes.displayString(wkb) or geom_name
+    uri = '%s?crs=%s' % (geom_name, auth) if auth else geom_name
+    mem = QgsVectorLayer(uri, layer.name(), 'memory')
+    if not mem.isValid():
+        mem = QgsVectorLayer(geom_name, layer.name(), 'memory')
+    if crs is not None and crs.isValid():
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            mem.setCrs(crs)
+    provider = mem.dataProvider()
+    provider.addAttributes(list(layer.fields()))
+    mem.updateFields()
+    extras = []
+    for src in keep:
+        nf = QgsFeature(mem.fields())
+        geom = src.geometry()
+        if geom is not None and not geom.isEmpty():
+            nf.setGeometry(QgsGeometry(geom))
+        attrs = []
+        for f in mem.fields():
+            idx = src.fields().lookupField(f.name())
+            attrs.append(src[idx] if idx >= 0 else None)
+        nf.setAttributes(attrs)
+        extras.append(nf)
+    if extras:
+        provider.addFeatures(extras)
+        mem.updateExtents()
+    for key in (
+        'arsysplotqgis',
+        'arsysplotqgis_iso_min',
+        'arsysplotqgis_line_width',
+        'arsysplotqgis_line_ink',
+        'arsysplotqgis_export',
+        'arsysplotqgis_export_kind',
+    ):
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            val = layer.customProperty(key)
+            if val not in (None, ''):
+                mem.setCustomProperty(key, val)
+    rend = layer.renderer()
+    if rend is not None:
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            mem.setRenderer(rend.clone())
+    if mem.featureCount() < 1:
+        return None
+    mem.triggerRepaint()
+    return mem
+
 
 def _line_parts(geom):
     parts = []
@@ -1369,18 +1828,26 @@ def _collect_parts(geoms):
     return merged
 
 
-def _merge_connected_isolines(layer):
+def _merge_connected_isolines(layer, vmin=None):
     """One feature per continuous isoline: one label per line, not per fragment."""
     if layer is None:
         return None
     field = _contour_elev_field(layer)
     if not field:
         return layer
+    floor = None
+    if vmin is not None:
+        with suppress(TypeError, ValueError):
+            floor = float(vmin)
+            if not math.isfinite(floor):
+                floor = None
     grouped = {}
     for feat in layer.getFeatures():
         try:
             val = round(float(feat[field]), 6)
         except (TypeError, ValueError):
+            continue
+        if floor is not None and val < floor - max(abs(floor) * 1e-6, 1e-9):
             continue
         for piece in _line_parts(feat.geometry()):
             grouped.setdefault(val, []).append(piece)
@@ -1398,9 +1865,20 @@ def _merge_connected_isolines(layer):
         ext = layer.extent()
         diag = math.hypot(float(ext.width()), float(ext.height()))
     eps = max(diag * 0.002, 1e-9)
-    mem = QgsVectorLayer('MultiLineString', layer.name(), 'memory')
+    crs = None
+    auth = ''
     with suppress(AttributeError, RuntimeError, TypeError, ValueError):
-        mem.setCrs(layer.crs())
+        crs = layer.crs()
+        if crs is not None and crs.isValid():
+            auth = str(crs.authid() or '')
+    uri = (
+        'MultiLineString?crs=%s' % auth
+        if auth else 'MultiLineString'
+    )
+    mem = QgsVectorLayer(uri, layer.name(), 'memory')
+    if crs is not None and crs.isValid():
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            mem.setCrs(crs)
     provider = mem.dataProvider()
     provider.addAttributes(list(layer.fields()))
     mem.updateFields()

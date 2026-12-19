@@ -1,8 +1,8 @@
-"""Density grid overlay + CSV (Phase 2 — removable as a unit).
+"""Density grid: Plan overlay, CSV, and To QGIS layers (Phase 2).
 
-Aggregates the Plan KDE raster onto a coarser metre grid for an on-screen
-“classic” coloured-cell heatmap with optional value labels, and for CSV
-export. Metric can be mean KDE or find/record count per cell.
+Aggregates the Plan KDE onto a coarser metre grid for an on-screen classic
+coloured-cell heatmap (optional Values), CSV export, and publishing to the
+QGIS legend as separate fill / reticule / values layers.
 
 Delete this module and the dock/overlay hooks tagged
 ``Density grid (Phase 2)`` to remove without leftover behaviour.
@@ -15,6 +15,7 @@ from contextlib import suppress
 
 from qgis.PyQt.QtGui import QColor
 
+from .i18n_ui import t
 from . import density as D
 
 METRICS = ('kde', 'count')
@@ -55,7 +56,7 @@ def suggest_cell_m(rlayer, fallback=0.5):
 def _class_color(value, vmin, vmax, levels, scheme, invert):
     vmin = max(0.0, float(vmin))
     vmax = max(vmin, float(vmax))
-    n = max(3, min(16, int(levels or 8)))
+    n = D._class_count(levels or 8)
     if vmax <= vmin:
         t = 0.5
         idx = 0
@@ -87,11 +88,34 @@ def _format_label(value, metric):
     return f'{v:.1f}'
 
 
+def _bin_xy_counts(find_n, xs, ys, origin_x, origin_y, cell, nx, ny):
+    """Increment ``find_n[iy][ix]`` for each finite (x, y) in grid cells."""
+    if xs is None or ys is None:
+        return
+    n = min(len(xs), len(ys))
+    if n < 1 or cell <= 0.0 or nx < 1 or ny < 1:
+        return
+    for i in range(n):
+        try:
+            x = float(xs[i])
+            y = float(ys[i])
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(x) or not math.isfinite(y):
+            continue
+        ix = int((x - origin_x) / cell)
+        iy = int((y - origin_y) / cell)
+        if ix < 0 or iy < 0 or ix >= nx or iy >= ny:
+            continue
+        find_n[iy][ix] += 1
+
+
 def aggregate_plan_grid(
     rlayer,
     cell_m,
     *,
     point_layer=None,
+    point_xy=None,
     metric='kde',
     clip_min=None,
     clip_max=None,
@@ -103,6 +127,10 @@ def aggregate_plan_grid(
 
     Each item includes ``kde``, ``pct``, ``count``, plus ``value`` / ``label`` /
     ``class`` / ``color`` for the selected ``metric`` (``kde`` | ``count``).
+
+    ``point_xy`` is optional ``(xs, ys)`` sequences (e.g. full filter from the
+    point store). When set, Count bins those coordinates instead of iterating
+    ``point_layer`` (preferred for exact counts on large tables).
     """
     metric = normalize_metric(metric)
     if rlayer is None or not rlayer.isValid():
@@ -186,7 +214,10 @@ def aggregate_plan_grid(
             kde_sums[iy][ix] += val
             kde_n[iy][ix] += 1
 
-    if point_layer is not None and point_layer.isValid():
+    if point_xy is not None:
+        xs, ys = point_xy if len(point_xy) >= 2 else (None, None)
+        _bin_xy_counts(find_n, xs, ys, origin_x, origin_y, cell, nx, ny)
+    elif point_layer is not None and point_layer.isValid():
         for feat in point_layer.getFeatures():
             geom = feat.geometry()
             if geom is None or geom.isEmpty():
@@ -231,7 +262,16 @@ def aggregate_plan_grid(
                 if count < 1:
                     continue
                 value = float(count)
-                cmin, cmax = 0.0, float(max(1, max_count))
+                # Optional Count-domain stretch (Count units / Min–Max).
+                if clip_min is not None or clip_max is not None:
+                    cmin = 0.0 if clip_min is None else max(0.0, float(clip_min))
+                    cmax = (
+                        float(max(1, max_count))
+                        if clip_max is None
+                        else max(cmin, float(clip_max))
+                    )
+                else:
+                    cmin, cmax = 0.0, float(max(1, max_count))
             else:
                 if kn < 1 or kde <= 0.0:
                     continue
@@ -295,3 +335,313 @@ def write_csv(path, cells):
                 row['count'] = int(row.get('count') or 0)
             writer.writerow(row)
     return path
+
+
+# --- To QGIS: fill (colours) + reticule (lines) + values (if Values On) ---
+
+def _cell_fill_rgba(color, opacity=0.7):
+    """QColor / hex → 'R,G,B,A' string for QgsFillSymbol."""
+    if isinstance(color, QColor) and color.isValid():
+        c = QColor(color)
+    else:
+        c = QColor(str(color or '#50a050'))
+        if not c.isValid():
+            c = QColor(80, 160, 80)
+    alpha = int(max(0.0, min(1.0, float(opacity))) * 255)
+    c.setAlpha(alpha)
+    return '%d,%d,%d,%d' % (c.red(), c.green(), c.blue(), c.alpha())
+
+
+def _grid_crs_auth(crs):
+    auth = ''
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        if crs is not None and crs.isValid():
+            auth = str(crs.authid() or '')
+    return auth
+
+
+def _mark_public_grid_layer(layer, kind):
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        from qgis.core import QgsMapLayer
+        flags = layer.flags()
+        private = getattr(QgsMapLayer.LayerFlag, 'Private', None)
+        if private is not None and (flags & private):
+            layer.setFlags(flags & ~private)
+    layer.setCustomProperty('arsysplotqgis_export', '1')
+    layer.setCustomProperty('arsysplotqgis_export_kind', kind)
+
+
+def _make_fill_layer(cells, crs, layer_name, opacity):
+    """Polygon caselles: colour fill only (no outline, no labels)."""
+    from qgis.core import (
+        QgsFeature,
+        QgsField,
+        QgsFillSymbol,
+        QgsGeometry,
+        QgsProperty,
+        QgsRectangle,
+        QgsSingleSymbolRenderer,
+        QgsSymbolLayer,
+        QgsVectorLayer,
+    )
+    from qgis.PyQt.QtCore import QVariant
+
+    auth = _grid_crs_auth(crs)
+    uri = 'Polygon?crs=%s' % auth if auth else 'Polygon'
+    layer = QgsVectorLayer(uri, layer_name, 'memory')
+    if not layer.isValid():
+        raise ValueError(t("density.grid_fill_failed"))
+    if crs is not None:
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            if crs.isValid():
+                layer.setCrs(crs)
+
+    provider = layer.dataProvider()
+    provider.addAttributes([
+        QgsField('value', QVariant.Double),
+        QgsField('class', QVariant.Int),
+        QgsField('kde', QVariant.Double),
+        QgsField('count', QVariant.Int),
+        QgsField('fill', QVariant.String),
+    ])
+    layer.updateFields()
+
+    feats = []
+    for c in cells:
+        try:
+            x0 = float(c['x_min'])
+            x1 = float(c['x_max'])
+            y0 = float(c['y_min'])
+            y1 = float(c['y_max'])
+        except (KeyError, TypeError, ValueError):
+            continue
+        feat = QgsFeature(layer.fields())
+        feat.setGeometry(QgsGeometry.fromRect(QgsRectangle(x0, y0, x1, y1)))
+        feat.setAttributes([
+            float(c.get('value') or 0.0),
+            int(c.get('class') or 0),
+            float(c.get('kde') or 0.0),
+            int(c.get('count') or 0),
+            _cell_fill_rgba(c.get('color'), opacity=opacity),
+        ])
+        feats.append(feat)
+    if not feats:
+        raise ValueError(t("density.grid_no_cells"))
+    provider.addFeatures(feats)
+    layer.updateExtents()
+
+    sym = QgsFillSymbol.createSimple({
+        'color': '128,128,128,110',
+        'style': 'solid',
+        'outline_style': 'no',
+        'outline_width': '0',
+    })
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        prop = QgsProperty.fromField('fill')
+        key = getattr(QgsSymbolLayer.Property, 'FillColor', None)
+        if key is None:
+            key = QgsSymbolLayer.PropertyFillColor
+        sym.symbolLayer(0).setDataDefinedProperty(key, prop)
+    layer.setRenderer(QgsSingleSymbolRenderer(sym))
+    _mark_public_grid_layer(layer, 'density_grid_fill')
+    return layer
+
+
+def _make_reticule_layer(cells, crs, layer_name):
+    """Line ring per cell — the classic heatmap reticule."""
+    from qgis.core import (
+        QgsFeature,
+        QgsField,
+        QgsGeometry,
+        QgsLineSymbol,
+        QgsPointXY,
+        QgsSingleSymbolRenderer,
+        QgsVectorLayer,
+    )
+    from qgis.PyQt.QtCore import QVariant
+
+    auth = _grid_crs_auth(crs)
+    uri = 'LineString?crs=%s' % auth if auth else 'LineString'
+    layer = QgsVectorLayer(uri, layer_name, 'memory')
+    if not layer.isValid():
+        raise ValueError(t("density.grid_reticule_failed"))
+    if crs is not None:
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            if crs.isValid():
+                layer.setCrs(crs)
+
+    provider = layer.dataProvider()
+    provider.addAttributes([
+        QgsField('value', QVariant.Double),
+        QgsField('class', QVariant.Int),
+    ])
+    layer.updateFields()
+
+    feats = []
+    for c in cells:
+        try:
+            x0 = float(c['x_min'])
+            x1 = float(c['x_max'])
+            y0 = float(c['y_min'])
+            y1 = float(c['y_max'])
+        except (KeyError, TypeError, ValueError):
+            continue
+        ring = [
+            QgsPointXY(x0, y0),
+            QgsPointXY(x1, y0),
+            QgsPointXY(x1, y1),
+            QgsPointXY(x0, y1),
+            QgsPointXY(x0, y0),
+        ]
+        feat = QgsFeature(layer.fields())
+        feat.setGeometry(QgsGeometry.fromPolylineXY(ring))
+        feat.setAttributes([
+            float(c.get('value') or 0.0),
+            int(c.get('class') or 0),
+        ])
+        feats.append(feat)
+    if not feats:
+        raise ValueError(t("density.grid_no_reticule"))
+    provider.addFeatures(feats)
+    layer.updateExtents()
+
+    sym = QgsLineSymbol.createSimple({
+        'line_color': '0,0,0,200',
+        'line_width': '0.20',
+        'line_width_unit': 'MM',
+        'line_style': 'solid',
+    })
+    layer.setRenderer(QgsSingleSymbolRenderer(sym))
+    _mark_public_grid_layer(layer, 'density_grid_reticule')
+    return layer
+
+
+def _make_values_layer(cells, crs, layer_name):
+    """Point per cell centre — Values labels only (invisible marker)."""
+    from qgis.core import (
+        QgsFeature,
+        QgsField,
+        QgsGeometry,
+        QgsMarkerSymbol,
+        QgsPalLayerSettings,
+        QgsPointXY,
+        QgsSingleSymbolRenderer,
+        QgsTextFormat,
+        QgsUnitTypes,
+        QgsVectorLayer,
+        QgsVectorLayerSimpleLabeling,
+    )
+    from qgis.PyQt.QtCore import QVariant
+    from qgis.PyQt.QtGui import QFont
+
+    auth = _grid_crs_auth(crs)
+    uri = 'Point?crs=%s' % auth if auth else 'Point'
+    layer = QgsVectorLayer(uri, layer_name, 'memory')
+    if not layer.isValid():
+        raise ValueError(t("density.grid_values_failed"))
+    if crs is not None:
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            if crs.isValid():
+                layer.setCrs(crs)
+
+    provider = layer.dataProvider()
+    provider.addAttributes([
+        QgsField('value', QVariant.Double),
+        QgsField('label', QVariant.String),
+        QgsField('class', QVariant.Int),
+        QgsField('kde', QVariant.Double),
+        QgsField('count', QVariant.Int),
+    ])
+    layer.updateFields()
+
+    feats = []
+    for c in cells:
+        try:
+            xc = float(c.get('x_c', 0.5 * (float(c['x_min']) + float(c['x_max']))))
+            yc = float(c.get('y_c', 0.5 * (float(c['y_min']) + float(c['y_max']))))
+        except (KeyError, TypeError, ValueError):
+            continue
+        feat = QgsFeature(layer.fields())
+        feat.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(xc, yc)))
+        feat.setAttributes([
+            float(c.get('value') or 0.0),
+            str(c.get('label') or ''),
+            int(c.get('class') or 0),
+            float(c.get('kde') or 0.0),
+            int(c.get('count') or 0),
+        ])
+        feats.append(feat)
+    if not feats:
+        raise ValueError(t("density.grid_no_values"))
+    provider.addFeatures(feats)
+    layer.updateExtents()
+
+    # Invisible points — only the label text shows.
+    sym = QgsMarkerSymbol.createSimple({
+        'name': 'circle',
+        'size': '0',
+        'color': '0,0,0,0',
+        'outline_style': 'no',
+    })
+    layer.setRenderer(QgsSingleSymbolRenderer(sym))
+
+    settings = QgsPalLayerSettings()
+    settings.fieldName = 'label'
+    settings.isExpression = False
+    settings.enabled = True
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        settings.drawLabels = True
+    fmt = QgsTextFormat()
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        font = QFont()
+        font.setPointSize(8)
+        fmt.setFont(font)
+        fmt.setSize(8)
+        fmt.setSizeUnit(QgsUnitTypes.RenderUnit.RenderPoints)
+    settings.setFormat(fmt)
+    layer.setLabeling(QgsVectorLayerSimpleLabeling(settings))
+    layer.setLabelsEnabled(True)
+
+    _mark_public_grid_layer(layer, 'density_grid_values')
+    return layer
+
+
+def publish_grid_to_project(
+    cells,
+    crs=None,
+    name=None,
+    project=None,
+    show_values=False,
+    opacity=0.7,
+):
+    """Publish Density grid to the QGIS legend as separate layers.
+
+    Always adds fill (colours) and reticule (lines). When ``show_values``
+    is True, also adds a values labels layer (cell centres).
+
+    Returns ``(fill_layer, reticule_layer, values_layer_or_None)``.
+    """
+    from qgis.core import QgsProject
+
+    if not cells:
+        raise ValueError(t("density.grid_no_cells_qgis"))
+    project = project or QgsProject.instance()
+    base = (name or 'ARSYSplot').strip() or 'ARSYSplot'
+
+    fill = _make_fill_layer(
+        cells, crs, '%s density grid fill (QGIS)' % base, opacity,
+    )
+    lines = _make_reticule_layer(
+        cells, crs, '%s density grid lines (QGIS)' % base,
+    )
+    values = None
+    if show_values:
+        values = _make_values_layer(
+            cells, crs, '%s density grid values (QGIS)' % base,
+        )
+
+    project.addMapLayer(fill, True)
+    project.addMapLayer(lines, True)
+    if values is not None:
+        project.addMapLayer(values, True)
+    return fill, lines, values

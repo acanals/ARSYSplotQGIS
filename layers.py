@@ -28,6 +28,7 @@ from qgis.PyQt.QtCore import QVariant, Qt
 from qgis.PyQt.QtGui import QColor, QFont, QFontMetrics
 
 from .colors_util import color_map, qgis_color
+from .i18n_ui import t
 from . import vector_angles as VA
 
 # Ink for rich-text tooltips (inverse of UI: dark tip → cream, light tip → dark).
@@ -527,6 +528,66 @@ def resolve_xyz_field_map(layer):
     }
 
 
+def make_lean_source_shell(layer, extent=None, name=None):
+    """Private PointZ shell: same fields/CRS/renderer, **no features**.
+
+    Used for large-table lean load so we do not clone every attribute.
+    XYZ comes from ``PointCloudStore``; optional ``extent`` is
+    ``{x:(lo,hi), y:(lo,hi), z:(lo,hi)}``. Attribute lookup / To QGIS use the
+    original project layer kept as the dock backend.
+    """
+    if layer is None:
+        raise ValueError(t("layer.no_layer"))
+    crs = layer.crs()
+    auth = (crs.authid() or '') if crs is not None and crs.isValid() else ''
+    dest = QgsVectorLayer(
+        'PointZ?crs=%s' % auth if auth else 'PointZ',
+        name or layer.name(),
+        'memory',
+    )
+    if not dest.isValid():
+        dest = QgsVectorLayer('PointZ', name or layer.name(), 'memory')
+    if not dest.isValid():
+        raise ValueError(t("layer.lean_shell_failed"))
+    if crs is not None and crs.isValid():
+        dest.setCrs(crs)
+    _copy_fields(dest, layer.fields())
+    have = {f.name() for f in dest.fields()}
+    extra = [
+        QgsField(key, QVariant.Double)
+        for key in (
+            'p1x', 'p1y', 'p1z',
+            'p2x', 'p2y', 'p2z',
+            'p3x', 'p3y', 'p3z',
+            'G_orientacio', 'G_pendent',
+        )
+        if key not in have
+    ]
+    if extra:
+        dest.dataProvider().addAttributes(extra)
+        dest.updateFields()
+    if extent:
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError, KeyError):
+            xmin, xmax = extent['x']
+            ymin, ymax = extent['y']
+            dest.setExtent(QgsRectangle(float(xmin), float(ymin), float(xmax), float(ymax)))
+    else:
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            ext = layer.extent()
+            if ext is not None and not ext.isEmpty():
+                dest.setExtent(QgsRectangle(ext))
+    dest.setCustomProperty('arsysplotqgis', 'source')
+    dest.setCustomProperty('arsysplotqgis_lean', '1')
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        dest.setCustomProperty('arsysplotqgis_from', layer.id())
+    rend = layer.renderer()
+    if rend is not None:
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            dest.setRenderer(rend.clone())
+    dest.updateExtents()
+    return dest
+
+
 def clone_as_private_source(layer, name=None):
     """Copy a project point layer into a private PointZ memory layer.
 
@@ -538,7 +599,7 @@ def clone_as_private_source(layer, name=None):
     from .importer import normalize_p123
 
     if layer is None:
-        raise ValueError('No layer')
+        raise ValueError(t("layer.no_layer"))
     crs = layer.crs()
     auth = (crs.authid() or '') if crs is not None and crs.isValid() else ''
     dest = QgsVectorLayer(
@@ -549,7 +610,7 @@ def clone_as_private_source(layer, name=None):
     if not dest.isValid():
         dest = QgsVectorLayer('PointZ', name or layer.name(), 'memory')
     if not dest.isValid():
-        raise ValueError('Could not create a private PointZ copy')
+        raise ValueError(t("layer.private_copy_failed"))
     if crs is not None and crs.isValid():
         dest.setCrs(crs)
     _copy_fields(dest, layer.fields())
@@ -634,7 +695,7 @@ def clone_as_private_source(layer, name=None):
         feat.setAttributes(attrs)
         feats.append(feat)
     if not feats:
-        raise ValueError('No plottable points in the selected layer')
+        raise ValueError(t("layer.no_plottable"))
     dest.dataProvider().addFeatures(feats)
     dest.updateExtents()
     # Fill missing G_* from the improved P2→P3 method (keep finite file values).
@@ -658,6 +719,15 @@ def _empty_filter_clause(field):
     )
 
 
+def layer_alive(layer):
+    """True when ``layer`` is a live QGIS map layer (not a deleted SIP wrapper)."""
+    if layer is None:
+        return False
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        return bool(layer.isValid())
+    return False
+
+
 def keep_private(layer, project=None):
     """Register the layer for the plugin canvases, not the QGIS map or legend."""
     if layer is None:
@@ -665,17 +735,21 @@ def keep_private(layer, project=None):
     project = project or QgsProject.instance()
     with suppress(AttributeError, RuntimeError, TypeError, ValueError):
         layer.setFlags(layer.flags() | QgsMapLayer.LayerFlag.Private)
-    if layer.id() not in project.mapLayers():
-        project.addMapLayer(layer, False)
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        if layer.id() not in project.mapLayers():
+            project.addMapLayer(layer, False)
     return layer
 
 
 def release_private(layer, project=None):
     if layer is None:
         return
+    if not layer_alive(layer):
+        return
     project = project or QgsProject.instance()
-    if layer.id() in project.mapLayers():
-        project.removeMapLayer(layer.id())
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError, KeyError):
+        if layer.id() in project.mapLayers():
+            project.removeMapLayer(layer.id())
 
 
 def publish_source_to_project(source, name=None, project=None):
@@ -688,7 +762,7 @@ def publish_source_to_project(source, name=None, project=None):
     closing the project. The plugin workspace copy is left unchanged.
     """
     if source is None or not source.isValid():
-        raise ValueError('No data loaded in ARSYSplotQGIS yet.')
+        raise ValueError(t("layer.no_data_yet"))
     project = project or QgsProject.instance()
     crs = source.crs()
     auth = (crs.authid() or '') if crs is not None and crs.isValid() else ''
@@ -704,7 +778,7 @@ def publish_source_to_project(source, name=None, project=None):
     if not dest.isValid():
         dest = QgsVectorLayer('PointZ', out_name, 'memory')
     if not dest.isValid():
-        raise ValueError('Could not create a project memory layer')
+        raise ValueError(t("layer.memory_failed"))
     if crs is not None and crs.isValid():
         dest.setCrs(crs)
     _copy_fields(dest, source.fields())
@@ -734,7 +808,7 @@ def publish_source_to_project(source, name=None, project=None):
                 source.setSubsetString(prev_subset)
 
     if not feats:
-        raise ValueError('Source layer has no features to send to QGIS.')
+        raise ValueError(t("layer.no_features"))
     dest.dataProvider().addFeatures(feats)
     dest.updateExtents()
 
@@ -761,15 +835,15 @@ def publish_source_to_project(source, name=None, project=None):
     return dest
 
 
-def publish_vector_to_project(source, name=None, project=None):
+def publish_vector_to_project(source, name=None, project=None, kind=None):
     """Clone any vector layer into a public project memory layer (legend).
 
-    Used for Profile LONG/TRANS section panes. Geometry and attributes are
-    copied as currently stored (already projected to section axes). Honour the
-    source subset string so Group ∩ Resources filters apply.
+    Used for Profile LONG/TRANS and Refits Plan/LONG/TRANS. Geometry and
+    attributes are copied as currently stored (already projected to the pane
+    axes). Honour the source subset string so Group ∩ Resources filters apply.
     """
     if source is None or not source.isValid():
-        raise ValueError('No section layer to send to QGIS.')
+        raise ValueError(t("layer.no_section"))
     project = project or QgsProject.instance()
     crs = source.crs()
     auth = (crs.authid() or '') if crs is not None and crs.isValid() else ''
@@ -786,7 +860,7 @@ def publish_vector_to_project(source, name=None, project=None):
     if not dest.isValid():
         dest = QgsVectorLayer(geom_name, out_name, 'memory')
     if not dest.isValid():
-        raise ValueError('Could not create a project memory layer')
+        raise ValueError(t("layer.memory_failed"))
     if crs is not None and crs.isValid():
         dest.setCrs(crs)
     _copy_fields(dest, source.fields())
@@ -804,7 +878,7 @@ def publish_vector_to_project(source, name=None, project=None):
         feat.setAttributes(attrs)
         feats.append(feat)
     if not feats:
-        raise ValueError('Section layer has no features to send to QGIS.')
+        raise ValueError(t("layer.section_empty"))
     dest.dataProvider().addFeatures(feats)
     dest.updateExtents()
 
@@ -814,7 +888,8 @@ def publish_vector_to_project(source, name=None, project=None):
         if private is not None and (flags & private):
             dest.setFlags(flags & ~private)
     dest.setCustomProperty('arsysplotqgis_export', '1')
-    dest.setCustomProperty('arsysplotqgis_export_kind', 'profile_section')
+    export_kind = str(kind or '').strip() or 'profile_section'
+    dest.setCustomProperty('arsysplotqgis_export_kind', export_kind)
     with suppress(AttributeError, RuntimeError, TypeError, ValueError):
         dest.setCustomProperty(
             'arsysplotqgis_export_from',
@@ -2010,6 +2085,20 @@ def make_section_layer(name, crs, fields_template):
     return layer
 
 
+def make_lod_plan_layer(name, crs, fields_template):
+    """Private PointZ memory layer for cloud-mode Plan LOD markers."""
+    auth = crs.authid() if crs and crs.isValid() else ''
+    uri = 'PointZ?crs=%s' % auth if auth else 'PointZ'
+    layer = QgsVectorLayer(uri, name, 'memory')
+    if not layer.isValid():
+        layer = QgsVectorLayer('PointZ', name, 'memory')
+    if not layer.isValid():
+        layer = QgsVectorLayer('Point', name, 'memory')
+    _copy_fields(layer, fields_template)
+    layer.setCustomProperty('arsysplotqgis', 'cloud-lod')
+    return layer
+
+
 def _clamp_z_stretch(z_stretch):
     try:
         s = float(z_stretch)
@@ -2040,11 +2129,11 @@ def clear_section(section):
 
 
 def rebuild_section(source, section, mode, z_stretch=1.0, profile=None):
-    """mode: 'long' → Point(x,z); 'trans' → Point(y,z); profile uses plan axes.
+    """mode: 'long' / 'trans'; profile uses hybrid plan axes or local U/V.
 
-    ``profile`` is ``{'frame': (...), 'wide_m': float}`` for Profile mode
-    (finite XY profile; LONG = dominant plan axis of axial foot × Z,
-    TRANS = other plan axis of each point × Z). ``None`` = site-wide XZ/YZ.
+    ``profile`` is ``{'frame', 'wide_m', 'projection'}`` for Profile mode
+    (finite XY corridor; hybrid = plan-axis H, local = U/V × Z).
+    ``None`` = site-wide XZ/YZ.
 
     ``z_stretch`` > 1 exaggerates Z on section canvases (display metres).
     Axis labels must divide by the same factor to show real Z.
@@ -2056,12 +2145,14 @@ def rebuild_section(source, section, mode, z_stretch=1.0, profile=None):
     stretch = _clamp_z_stretch(z_stretch)
     frame = None
     wide_m = 0.0
+    proj = P.PROJECTION_HYBRID
     if profile:
         frame = profile.get('frame')
         try:
             wide_m = float(profile.get('wide_m') or 0.0)
         except (TypeError, ValueError):
             wide_m = 0.0
+        proj = P.normalize_projection(profile.get('projection'))
         if frame is None or wide_m <= 0.0:
             clear_section(section)
             return
@@ -2084,20 +2175,9 @@ def rebuild_section(source, section, mode, z_stretch=1.0, profile=None):
         if frame is not None:
             if not P.in_corridor(x, y, frame, wide_m):
                 continue
-            uv = P.to_uv(x, y, frame)
-            if uv is None:
+            h = P.section_h(mode, x, y, frame, projection=proj)
+            if h is None:
                 continue
-            u, _v = uv
-            if mode == 'long':
-                # Plan X or Y of the axial foot — ticks match Planta.
-                h = P.long_h_from_uv(u, frame)
-                if h is None:
-                    continue
-            else:
-                # Other plan axis of the point (not profile offset).
-                h = P.trans_h_from_xy(x, y, frame)
-                if h is None:
-                    continue
         else:
             h = x if mode == 'long' else y
         z_disp = z * stretch
@@ -2113,24 +2193,52 @@ def rebuild_section(source, section, mode, z_stretch=1.0, profile=None):
         section.setCustomProperty(
             'arsysplotqgis_profile', '1' if frame is not None else '0',
         )
-        if frame is not None and mode == 'long':
-            section.setCustomProperty(
-                'arsysplotqgis_profile_long_axis', P.long_plan_axis(frame),
+        if frame is not None:
+            section.setCustomProperty('arsysplotqgis_profile_projection', proj)
+            long_ax, _ll, trans_ax, _tl = P.section_axis_labels(
+                frame, projection=proj,
             )
-        if frame is not None and mode == 'trans':
-            section.setCustomProperty(
-                'arsysplotqgis_profile_trans_axis', P.trans_plan_axis(frame),
-            )
+            if mode == 'long':
+                section.setCustomProperty(
+                    'arsysplotqgis_profile_long_axis', long_ax,
+                )
+            if mode == 'trans':
+                section.setCustomProperty(
+                    'arsysplotqgis_profile_trans_axis', trans_ax,
+                )
     section.updateExtents()
-    # Snap plan-axis section extent to whole metres when profiling.
-    if frame is not None and section.featureCount() > 0:
+    # Include A/B (and Local corridor) horizontal positions — even when an
+    # endpoint sits outside the find cloud. Hybrid snaps to whole metres;
+    # Local keeps true U/V span (±Wide/2 on TRANS, 0…L on LONG).
+    if frame is not None:
         with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            ha, hb = P.endpoint_hs_for_mode(frame, mode, projection=proj)
+            xs = []
+            for h in (ha, hb):
+                if h is not None and math.isfinite(float(h)):
+                    xs.append(float(h))
+            if proj == P.PROJECTION_LOCAL:
+                if mode == 'trans' and wide_m > 0.0:
+                    half = 0.5 * float(wide_m)
+                    xs.extend((-half, half))
+                elif mode == 'long':
+                    xs.extend((0.0, float(frame[4])))
             ext = section.extent()
-            span = P.round_axis_bounds(ext.xMinimum(), ext.xMaximum())
-            if span is not None:
-                section.setExtent(QgsRectangle(
-                    span[0], ext.yMinimum(), span[1], ext.yMaximum(),
-                ))
+            z0 = z1 = 0.0
+            if section.featureCount() > 0 and ext is not None and not ext.isEmpty():
+                xs.extend((float(ext.xMinimum()), float(ext.xMaximum())))
+                z0, z1 = float(ext.yMinimum()), float(ext.yMaximum())
+                if z1 < z0:
+                    z0, z1 = z1, z0
+            if xs:
+                # Local and Hybrid: whole-metre frame (Local nests ±Wide/2 inside).
+                span = P.round_axis_bounds(min(xs), max(xs))
+                if span is not None:
+                    if z1 <= z0:
+                        z0, z1 = 0.0, 1.0
+                    section.setExtent(
+                        QgsRectangle(span[0], z0, span[1], z1)
+                    )
     section.triggerRepaint()
 
 
@@ -2148,12 +2256,14 @@ def rebuild_section_lines(
     lift = bool(size_on_top and size_fields)
     frame = None
     wide_m = 0.0
+    proj = P.PROJECTION_HYBRID
     if profile:
         frame = profile.get('frame')
         try:
             wide_m = float(profile.get('wide_m') or 0.0)
         except (TypeError, ValueError):
             wide_m = 0.0
+        proj = P.normalize_projection(profile.get('projection'))
         if frame is None or wide_m <= 0.0:
             clear_section(section)
             return
@@ -2182,24 +2292,12 @@ def rebuild_section_lines(
                 or P.in_corridor(mid[0], mid[1], frame, wide_m)
             ):
                 continue
-            uva = P.to_uv(a[0], a[1], frame)
-            uvb = P.to_uv(b[0], b[1], frame)
-            if uva is None or uvb is None:
+            ha = P.section_h(mode, a[0], a[1], frame, projection=proj)
+            hb = P.section_h(mode, b[0], b[1], frame, projection=proj)
+            if ha is None or hb is None:
                 continue
-            if mode == 'long':
-                ha = P.long_h_from_uv(uva[0], frame)
-                hb = P.long_h_from_uv(uvb[0], frame)
-                if ha is None or hb is None:
-                    continue
-                pa = (ha, a[2] * stretch, 0.0)
-                pb = (hb, b[2] * stretch, 0.0)
-            else:
-                ha = P.trans_h_from_xy(a[0], a[1], frame)
-                hb = P.trans_h_from_xy(b[0], b[1], frame)
-                if ha is None or hb is None:
-                    continue
-                pa = (ha, a[2] * stretch, 0.0)
-                pb = (hb, b[2] * stretch, 0.0)
+            pa = (ha, a[2] * stretch, 0.0)
+            pb = (hb, b[2] * stretch, 0.0)
         elif mode == 'long':
             pa = (a[0], a[2] * stretch, 0.0)
             pb = (b[0], b[2] * stretch, 0.0)
@@ -2389,7 +2487,9 @@ def xyz_extent(layer):
         zmin = z if zmin is None else min(zmin, z)
         zmax = z if zmax is None else max(zmax, z)
     if xmin is None:
-        return {'x': (0.0, 1.0), 'y': (0.0, 1.0), 'z': (0.0, 1.0)}
+        # Empty / lean shell: do NOT invent a (0,1) box — callers that treat
+        # that as a real site extent reject valid .refits / jump the canvas.
+        return None
     def span(a, b):
         return (a - 0.5, b + 0.5) if a == b else (a, b)
     return {'x': span(xmin, xmax), 'y': span(ymin, ymax), 'z': span(zmin, zmax)}
@@ -2747,15 +2847,10 @@ def style_size_by_group(layer, field='material', cmap=None, values=None,
     return cmap
 
 
-def _size_section_h(x, y, mode, frame, P):
+def _size_section_h(x, y, mode, frame, P, projection='hybrid'):
     """Section horizontal coordinate for a world (x, y) point."""
     if frame is not None:
-        uv = P.to_uv(x, y, frame)
-        if uv is None:
-            return None
-        if mode == 'long':
-            return P.long_h_from_uv(uv[0], frame)
-        return P.trans_h_from_xy(x, y, frame)
+        return P.section_h(mode, x, y, frame, projection=projection)
     return x if mode == 'long' else y
 
 
@@ -2817,12 +2912,14 @@ def rebuild_size_section(source, dest, size_fields, mode, z_stretch=1.0,
     fg = size_fields.get('gruix')
     frame = None
     wide_m = 0.0
+    proj = P.PROJECTION_HYBRID
     if profile:
         frame = profile.get('frame')
         try:
             wide_m = float(profile.get('wide_m') or 0.0)
         except (TypeError, ValueError):
             wide_m = 0.0
+        proj = P.normalize_projection(profile.get('projection'))
         if frame is None or wide_m <= 0.0:
             clear_section(dest)
             return 0
@@ -2848,7 +2945,7 @@ def rebuild_size_section(source, dest, size_fields, mode, z_stretch=1.0,
         lm, am, gm = ll / 1000.0, aa / 1000.0, gg / 1000.0
         orient, pend = _feature_size_angles(src)
         if orient is None and pend is None:
-            h = _size_section_h(x, y, mode, frame, P)
+            h = _size_section_h(x, y, mode, frame, P, projection=proj)
             if h is None:
                 continue
             # Base at P1 (z); gruix rises upward. Horizontal: llarg / ample.
@@ -2862,7 +2959,7 @@ def rebuild_size_section(source, dest, size_fields, mode, z_stretch=1.0,
             )
             pts2 = []
             for cx, cy, cz in corners:
-                h = _size_section_h(cx, cy, mode, frame, P)
+                h = _size_section_h(cx, cy, mode, frame, P, projection=proj)
                 if h is None:
                     continue
                 pts2.append((h, cz * stretch))
@@ -2872,6 +2969,400 @@ def rebuild_size_section(source, dest, size_fields, mode, z_stretch=1.0,
         feat = QgsFeature(dest.fields())
         feat.setGeometry(box)
         feat.setAttributes(src.attributes())
+        feats.append(feat)
+    _replace_features(dest, feats)
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        dest.setCustomProperty('arsysplotqgis_z_stretch', '%.6g' % stretch)
+    return len(feats)
+
+
+
+# ---------------------------------------------------------------------------
+# Store-native Vectors / Size (lean + unified PointCloudStore path)
+# ---------------------------------------------------------------------------
+
+def vector_axis_raw_pts(p1, p2, p3):
+    """Geometric axis ends before sense flip from XYZ triples (or None)."""
+    if p2 is not None and p3 is not None:
+        if _len2(p2, p3) > VECTOR_EPS * VECTOR_EPS:
+            return p2, p3
+        return None
+    if p1 is not None and p2 is not None:
+        if _len2(p1, p2) > VECTOR_EPS * VECTOR_EPS:
+            return p1, p2
+    return None
+
+
+def vector_draw_endpoints_pts(p1, p2, p3, fixed=False, fixed_cm=VECTOR_LEN_CM_DEFAULT,
+                              options=None):
+    """Directed draw endpoints from XYZ triples (improved sense / Fixed)."""
+    raw = vector_axis_raw_pts(p1, p2, p3)
+    if raw is None:
+        return None
+    directed = VA.directed_segment(raw[0], raw[1], options)
+    ends = directed if directed is not None else raw
+    if not fixed:
+        return ends
+    a, b = ends
+    try:
+        length_m = max(1e-4, float(fixed_cm) / 100.0)
+    except (TypeError, ValueError):
+        length_m = VECTOR_LEN_CM_DEFAULT / 100.0
+    dx = float(b[0]) - float(a[0])
+    dy = float(b[1]) - float(a[1])
+    dz = float(b[2]) - float(a[2])
+    span = (dx * dx + dy * dy + dz * dz) ** 0.5
+    if span <= VECTOR_EPS:
+        return None
+    ux, uy, uz = dx / span, dy / span, dz / span
+    if p1 is not None:
+        cx, cy, cz = float(p1[0]), float(p1[1]), float(p1[2])
+    else:
+        cx = 0.5 * (float(a[0]) + float(b[0]))
+        cy = 0.5 * (float(a[1]) + float(b[1]))
+        cz = 0.5 * (float(a[2]) + float(b[2]))
+    half = 0.5 * length_m
+    return (
+        (cx - ux * half, cy - uy * half, cz - uz * half),
+        (cx + ux * half, cy + uy * half, cz + uz * half),
+    )
+
+
+def _store_pts_at(cloud, i):
+    """Return (p1, p2_or_None, p3_or_None) for store index ``i``."""
+    import math
+
+    p1 = (float(cloud.x[i]), float(cloud.y[i]), float(cloud.z[i]))
+    p2 = p3 = None
+    if cloud.p2x is not None and cloud.p3x is not None:
+        a = (float(cloud.p2x[i]), float(cloud.p2y[i]), float(cloud.p2z[i]))
+        b = (float(cloud.p3x[i]), float(cloud.p3y[i]), float(cloud.p3z[i]))
+        if all(math.isfinite(v) for v in a):
+            p2 = a
+        if all(math.isfinite(v) for v in b):
+            p3 = b
+    return p1, p2, p3
+
+
+def _store_size_angles(cloud, i):
+    """(orient, pend) degrees from G_* or P2→P3; (None, None) if unknown."""
+    import math
+
+    orient = pend = None
+    if cloud.g_orient is not None:
+        with suppress(TypeError, ValueError):
+            v = float(cloud.g_orient[i])
+            if math.isfinite(v):
+                orient = v
+    if cloud.g_pend is not None:
+        with suppress(TypeError, ValueError):
+            v = float(cloud.g_pend[i])
+            if math.isfinite(v):
+                pend = abs(v)
+    if orient is not None and pend is not None:
+        orient = (orient % 360.0 + 360.0) % 360.0
+        pend = max(0.0, min(90.0, pend))
+        return orient, pend
+    p1, p2, p3 = _store_pts_at(cloud, i)
+    raw = vector_axis_raw_pts(p1, p2, p3)
+    if raw is None:
+        if orient is None and pend is None:
+            return None, None
+        return (orient if orient is not None else 0.0), (pend if pend is not None else 0.0)
+    angles = VA.compute_angles(raw[0], raw[1])
+    if angles:
+        if orient is None and angles.get('orientacio') is not None:
+            orient = float(angles['orientacio'])
+        if pend is None and angles.get('inclinacio') is not None:
+            pend = float(angles['inclinacio'])
+    if orient is None and pend is None:
+        return None, None
+    if orient is None:
+        orient = 0.0
+    if pend is None:
+        pend = 0.0
+    orient = (orient % 360.0 + 360.0) % 360.0
+    pend = max(0.0, min(90.0, pend))
+    return orient, pend
+
+
+def _store_size_top_offset(cloud, i):
+    """Lift offset for opaque Size boxes from store dims + angles."""
+    import math
+
+    if cloud.size_gruix is None:
+        return None
+    with suppress(TypeError, ValueError):
+        gg = float(cloud.size_gruix[i])
+        if not math.isfinite(gg) or gg <= 0:
+            return None
+        gm = gg / 1000.0
+        orient, pend = _store_size_angles(cloud, i)
+        if orient is None and pend is None:
+            return (0.0, 0.0, gm)
+        _u, _w, t = _size_frame_units(orient, pend)
+        return (t[0] * gm, t[1] * gm, t[2] * gm)
+    return None
+
+
+def _store_group_attrs(dest, cloud, i, group_field):
+    """Minimal attributes for a dest feature (group + p1*)."""
+    attrs = [None] * dest.fields().count()
+    g_idx = dest.fields().indexOf(group_field or '')
+    lab = cloud.code_to_label.get(int(cloud.group_codes[i]), '')
+    if g_idx >= 0:
+        attrs[g_idx] = lab
+    for name, val in (
+        ('p1x', float(cloud.x[i])),
+        ('p1y', float(cloud.y[i])),
+        ('p1z', float(cloud.z[i])),
+    ):
+        j = dest.fields().indexOf(name)
+        if j >= 0:
+            attrs[j] = val
+    return attrs
+
+
+def rebuild_vectors_from_store(
+    cloud, indices, dest, group_field='material',
+    fixed=False, fixed_cm=VECTOR_LEN_CM_DEFAULT, size_on_top=False,
+):
+    """Plan LineStringZ shafts from store indices."""
+    if cloud is None or dest is None or not cloud.has_axes():
+        return 0
+    if indices is None or len(indices) < 1:
+        _replace_features(dest, [])
+        return 0
+    feats = []
+    for i in indices:
+        i = int(i)
+        p1, p2, p3 = _store_pts_at(cloud, i)
+        ends = vector_draw_endpoints_pts(p1, p2, p3, fixed=fixed, fixed_cm=fixed_cm)
+        if ends is None:
+            continue
+        if size_on_top:
+            ends = _lift_endpoints(ends, _store_size_top_offset(cloud, i))
+        feat = QgsFeature(dest.fields())
+        feat.setGeometry(_line_geom(ends[0], ends[1], with_z=True))
+        feat.setAttributes(_store_group_attrs(dest, cloud, i, group_field))
+        feats.append(feat)
+    _replace_features(dest, feats)
+    return len(feats)
+
+
+def rebuild_section_lines_from_store(
+    cloud, indices, dest, mode, z_stretch=1.0, profile=None,
+    group_field='material', fixed=False, fixed_cm=VECTOR_LEN_CM_DEFAULT,
+    size_on_top=False,
+):
+    """Section shafts from store indices (optional profile corridor membership)."""
+    if cloud is None or dest is None or not cloud.has_axes():
+        return 0
+    from . import profile as P
+
+    stretch = _clamp_z_stretch(z_stretch)
+    frame = None
+    wide_m = 0.0
+    proj = P.PROJECTION_HYBRID
+    if profile:
+        frame = profile.get('frame')
+        try:
+            wide_m = float(profile.get('wide_m') or 0.0)
+        except (TypeError, ValueError):
+            wide_m = 0.0
+        proj = P.normalize_projection(profile.get('projection'))
+        if frame is None or wide_m <= 0.0:
+            clear_section(dest)
+            return 0
+    if indices is None or len(indices) < 1:
+        _replace_features(dest, [])
+        return 0
+    feats = []
+    for i in indices:
+        i = int(i)
+        p1, p2, p3 = _store_pts_at(cloud, i)
+        real = vector_axis_raw_pts(p1, p2, p3)
+        if real is None:
+            continue
+        a_real, b_real = VA.directed_segment(real[0], real[1]) or real
+        ends = vector_draw_endpoints_pts(p1, p2, p3, fixed=fixed, fixed_cm=fixed_cm)
+        if ends is None:
+            continue
+        if size_on_top:
+            ends = _lift_endpoints(ends, _store_size_top_offset(cloud, i))
+        a, b = ends
+        if frame is not None:
+            mid = (
+                0.5 * (a_real[0] + b_real[0]),
+                0.5 * (a_real[1] + b_real[1]),
+            )
+            if not (
+                P.in_corridor(a_real[0], a_real[1], frame, wide_m)
+                or P.in_corridor(b_real[0], b_real[1], frame, wide_m)
+                or P.in_corridor(mid[0], mid[1], frame, wide_m)
+            ):
+                continue
+            ha = P.section_h(mode, a[0], a[1], frame, projection=proj)
+            hb = P.section_h(mode, b[0], b[1], frame, projection=proj)
+            if ha is None or hb is None:
+                continue
+            pa = (ha, a[2] * stretch, 0.0)
+            pb = (hb, b[2] * stretch, 0.0)
+        elif mode == 'long':
+            pa = (a[0], a[2] * stretch, 0.0)
+            pb = (b[0], b[2] * stretch, 0.0)
+        else:
+            pa = (a[1], a[2] * stretch, 0.0)
+            pb = (b[1], b[2] * stretch, 0.0)
+        if _len2(pa, pb) <= VECTOR_EPS * VECTOR_EPS:
+            continue
+        feat = QgsFeature(dest.fields())
+        feat.setGeometry(_line_geom(pa, pb, with_z=False))
+        feat.setAttributes(_store_group_attrs(dest, cloud, i, group_field))
+        feats.append(feat)
+    _replace_features(dest, feats)
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        dest.setCustomProperty('arsysplotqgis_z_stretch', '%.6g' % stretch)
+        dest.setCustomProperty(
+            'arsysplotqgis_profile', '1' if frame is not None else '0',
+        )
+    return len(feats)
+
+
+def size_box_corners_store(cloud, i):
+    """Eight world corners from store size dims, or None."""
+    import math
+
+    if cloud is None or not cloud.has_size_dims():
+        return None
+    try:
+        ll = float(cloud.size_llarg[i])
+        aa = float(cloud.size_ample[i])
+        gg = float(cloud.size_gruix[i])
+    except (TypeError, ValueError, IndexError):
+        return None
+    if not all(math.isfinite(v) and v > 0 for v in (ll, aa, gg)):
+        return None
+    x, y, z = float(cloud.x[i]), float(cloud.y[i]), float(cloud.z[i])
+    lm, am, gm = ll / 1000.0, aa / 1000.0, gg / 1000.0
+    orient, pend = _store_size_angles(cloud, i)
+    if orient is None and pend is None:
+        hl, ha = lm * 0.5, am * 0.5
+        corners = []
+        for sln in (-1.0, 1.0):
+            for sw in (-1.0, 1.0):
+                for st in (0.0, 1.0):
+                    corners.append((
+                        x + sln * hl,
+                        y + sw * ha,
+                        z + st * gm,
+                    ))
+        return corners
+    return _oriented_box_corners(x, y, z, lm, am, gm, orient, pend)
+
+
+def rebuild_size_plan_from_store(cloud, indices, dest, group_field='material'):
+    """Plan Size boxes from store dims."""
+    if cloud is None or dest is None or not cloud.has_size_dims():
+        return 0
+    if indices is None or len(indices) < 1:
+        _replace_features(dest, [])
+        return 0
+    feats = []
+    for i in indices:
+        i = int(i)
+        try:
+            ll = float(cloud.size_llarg[i])
+            aa = float(cloud.size_ample[i])
+            gg = float(cloud.size_gruix[i])
+        except (TypeError, ValueError, IndexError):
+            continue
+        import math
+        if not all(math.isfinite(v) and v > 0 for v in (ll, aa, gg)):
+            continue
+        x, y, z = float(cloud.x[i]), float(cloud.y[i]), float(cloud.z[i])
+        lm, am, gm = ll / 1000.0, aa / 1000.0, gg / 1000.0
+        orient, pend = _store_size_angles(cloud, i)
+        if orient is None and pend is None:
+            box = _rect_polygon(x, y, lm * 0.5, am * 0.5)
+        else:
+            corners = _oriented_box_corners(x, y, z, lm, am, gm, orient, pend)
+            box = _polygon_from_points2(corners)
+        if box is None or box.isEmpty():
+            continue
+        feat = QgsFeature(dest.fields())
+        feat.setGeometry(box)
+        feat.setAttributes(_store_group_attrs(dest, cloud, i, group_field))
+        feats.append(feat)
+    _replace_features(dest, feats)
+    return len(feats)
+
+
+def rebuild_size_section_from_store(
+    cloud, indices, dest, mode, z_stretch=1.0, profile=None,
+    group_field='material',
+):
+    """Section Size boxes from store dims."""
+    if cloud is None or dest is None or not cloud.has_size_dims():
+        return 0
+    from . import profile as P
+    import math
+
+    stretch = _clamp_z_stretch(z_stretch)
+    frame = None
+    wide_m = 0.0
+    proj = P.PROJECTION_HYBRID
+    if profile:
+        frame = profile.get('frame')
+        try:
+            wide_m = float(profile.get('wide_m') or 0.0)
+        except (TypeError, ValueError):
+            wide_m = 0.0
+        proj = P.normalize_projection(profile.get('projection'))
+        if frame is None or wide_m <= 0.0:
+            clear_section(dest)
+            return 0
+    if indices is None or len(indices) < 1:
+        _replace_features(dest, [])
+        return 0
+    feats = []
+    for i in indices:
+        i = int(i)
+        try:
+            ll = float(cloud.size_llarg[i])
+            aa = float(cloud.size_ample[i])
+            gg = float(cloud.size_gruix[i])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if not all(math.isfinite(v) and v > 0 for v in (ll, aa, gg)):
+            continue
+        x, y, z = float(cloud.x[i]), float(cloud.y[i]), float(cloud.z[i])
+        if frame is not None and not P.in_corridor(x, y, frame, wide_m):
+            continue
+        lm, am, gm = ll / 1000.0, aa / 1000.0, gg / 1000.0
+        orient, pend = _store_size_angles(cloud, i)
+        if orient is None and pend is None:
+            h = _size_section_h(x, y, mode, frame, P, projection=proj)
+            if h is None:
+                continue
+            half_h = ((lm if mode == 'long' else am) * 0.5)
+            half_v = gm * 0.5 * stretch
+            z_mid = (z + gm * 0.5) * stretch
+            box = _rect_polygon(h, z_mid, half_h, half_v)
+        else:
+            corners = _oriented_box_corners(x, y, z, lm, am, gm, orient, pend)
+            pts2 = []
+            for cx, cy, cz in corners:
+                h = _size_section_h(cx, cy, mode, frame, P, projection=proj)
+                if h is None:
+                    continue
+                pts2.append((h, cz * stretch))
+            box = _polygon_from_points2(pts2)
+        if box is None or box.isEmpty():
+            continue
+        feat = QgsFeature(dest.fields())
+        feat.setGeometry(box)
+        feat.setAttributes(_store_group_attrs(dest, cloud, i, group_field))
         feats.append(feat)
     _replace_features(dest, feats)
     with suppress(AttributeError, RuntimeError, TypeError, ValueError):

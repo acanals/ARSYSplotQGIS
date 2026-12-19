@@ -6,7 +6,7 @@ It provides an **independent archaeostratigraphic workspace** with three linked 
 
 Each 2D projection can show the spatial distribution of **points** and **vectors**, plus **kernel-density** heatmaps and isolines, and **refits** from a ``*.refits`` file. The 3D view offers another look at the same XYZ dataset (including projected remountings).
 
-All views share the same data filters and group selection. The plugin operates in its own workspace: it does not add layers to the QGIS map canvas or legend (except when you explicitly use **To QGIS layer** / Profile → To QGIS).
+All views share the same data filters and group selection. The plugin operates in its own workspace: it does not add layers to the QGIS map canvas or legend (except when you explicitly use Resources → **To QGIS**).
 
 | View | Axes | Description |
 | --- | --- | --- |
@@ -14,6 +14,8 @@ All views share the same data filters and group selection. The plugin operates i
 | Longitudinal section | X / Z | Longitudinal section |
 | Transversal section | Y / Z | Cross-section |
 | 3D | X, Y, Z | Interactive 3D scatter plot |
+
+**Plan** has **Flip X** / **Flip Y** (header, beside Export/Fit/Zoom) to reverse site axes on screen only. Each Flip mirrors that site axis wherever it is drawn: under a normal site view LONG follows Flip X and TRANS Flip Y; under **Profile**, LONG/TRANS may swap which plan axis they show, so the pane currently displaying **X** follows Flip X (and **Y** follows Flip Y). **Z is never flipped**. Profile, Density and Refits keep real coordinates; Export and Zoom follow the flip. The choice is stored in QGIS settings with the other display preferences. Flip is implemented as a single view-transform contract (`flip_view.py`): destination CRS + optional Flip-baked count rasters; it never changes cloud far/near LOD. Combining Flip X then Y (or the reverse) is supported — the canvas CRS identity key is `(data CRS, H, V)`, not a fragile WKT compare.
 
 Filter by **group** and **XYZ range**, **Find** records, load **refits**, cut an **A–B profile**, display **points**, **vectors**, or both, generate **kernel-density heatmaps** with isolines, and export publication-ready **PNG/SVG figures** at a true paper scale.
 
@@ -62,16 +64,18 @@ The ZIP archive must contain a folder named `ARSYSplotQGIS`, with `metadata.txt`
 1. Open ARSYSplotQGIS.
 2. Click **Load sample** to load the bundled `sample.csv` file. No file selection dialog is required.
 
-   Alternatively, use **Import** for your own CSV/spreadsheet, **Use selected layer** for a QGIS point layer, or **Last** to reload the previous file with saved display settings.
+   Alternatively, use **Import** for your own CSV/spreadsheet, **Use selected layer** for a QGIS point layer, or **Last** to reload the previous file with saved display settings. **Import / Sample / Use selected layer** do a full workspace reset (Flip, Density, Profile, filters, Zoom windows, Find/Measure, style) before loading — like starting the plugin fresh. **Last** keeps and restores the saved session.
 
-3. Use the coloured chips under **Group** to show or hide individual classes. The **None** switch hides every group (stashing the selection) and restores it when turned Off.
+3. Use the coloured chips under **Group** to show or hide individual classes. **ALL** shows every group; **None** hides every group (stashing the selection) and restores it when turned Off.
+
+Plugin feedback (errors, warnings, success/info) appears only on the **Resources bottom message line** (QGIS MessageBar colours: Info / Success / Warning / Error; ~20 s with countdown) — not in QMessageBox or the QGIS message bar. Live UI strings (labels, tooltips, notify, dialogs, busy captions) live in ``msg/en.json`` via ``i18n_ui.t`` / ``t_parts`` — key prefixes ``title.*``, ``ui.*``, ``tip.*``, ``busy.*``, plus domain sections (`import`, `export`, …). Check with ``python3 scripts/check_ui_catalog.py``. Help (`index.html`) and this README stay outside the catalog.
 4. Adjust the **X, Y and Z** sliders to restrict the spatial extent of the displayed data.
 5. Navigate the views:
    - Mouse wheel: zoom in/out.
    - Mouse drag: pan.
    - **Zoom**: open an enlarged view.
    - **Reset**: restore the initial settings.
-6. Optionally, open **Options → Density** to generate a heatmap from the filtered points (opening the tab engages density and sets **Draw → None**).
+6. Optionally, open **Options → Density** to generate a heatmap from the filtered points (entering Density hides point/vector symbols; global Draw stays unchanged until you pick Points / Vectors / …).
 7. Optionally, open **Options → Refits**, load ``data/sample.refits`` (or your own ``*.refits``), and project remounting chains on plan, sections and 3D.
 8. Optionally, open **Options → Profile**, pick A then B on Plan, and inspect LONG/TRANS.
 9. Optionally, click **Open 3D view** to explore the same filtered dataset in three dimensions.
@@ -114,7 +118,7 @@ ARSYSplotQGIS copies the points, all attributes, and the layer style (classifica
 
 ### Send to QGIS layer
 
-After data are loaded, use **Options → To QGIS layer** (footer next to Reset) to add a **memory** PointZ layer to the project legend with the **complete** attribute table (plugin Group/XYZ filters are ignored). Suitable for Processing, GRASS, etc. The plugin workspace is unchanged. Save As / make permanent yourself if you need the layer after closing the project. **Open 3D view** is under General → View.
+After data are loaded, use **Resources → To QGIS**. **Full table** adds a **memory** PointZ layer with the **complete** attribute table (plugin Group/XYZ filters ignored). The same menu publishes Plan / LONG / TRANS for the active mode (General points, Profile sections, Refits, or Density KDE/grid). Suitable for Processing, GRASS, etc. The plugin workspace is unchanged. Save As / make permanent yourself if you need the layer after closing the project. **Open 3D view** is under General → View.
 
 ### Sample data
 
@@ -125,15 +129,15 @@ Its fields are:
 `p1x | p1y | p1z | p2x | p2y | p2z | p3x | p3y | p3z | quadre | material | categoria | taxo | nivell | long | large | depth`
 
 - **P1** is the object centre on every row.
-- **P2** and **P3** are the two ends of the orientation vector (**P2→P3**). They are filled for all **nivell 1** rows and for the **oriented charcoal** (and Size-box axes on large **Block**s) in **nivell 2**. Other levels leave those columns empty.
+- **P2** and **P3** are the two ends of the orientation vector (**P2→P3**). They are filled for all **nivell 1** and all **nivell 2** rows. Other levels leave those columns empty.
 - **material**, **categoria**, **taxo**, **nivell** and **quadre** are classification / grid fields. After **Load sample**, **Group** defaults to `material`.
 - **long**, **large** and **depth** are object dimensions in **millimetres** on every row (Size boxes), with **long ≥ large** in general. **nivell 2** charcoal spans roughly **10–150 mm** length and **15–50 mm** thickness; a few **Block**s beside the hearth reach about **3000×2000×1000 mm**.
 
-**nivell 2** is organised around a **charcoal hearth** (~4.40 / 5.10 m, radius ~0.84 m): a first **circular accumulation ring** of lithics and fauna (~0.9–2.0 m); a **second** and **third** ring stretched along **~80°** with roughly half the areal density of the previous ring; plus **charcoal scattered at random** through those rings (outside the hearth). Large limestone **Block**s sit on the accumulation rim.
+**nivell 2** is organised around a **charcoal hearth** (~4.40 / 5.10 m, radius ~0.84 m): a **compact black charcoal mass** (hundreds of small fragments, densest at the centre — readable in plan; Density still shows the surrounding rings) ringed by a **dense circular accumulation** of lithics and fauna (~0.9–2.0 m) with a **stable, multidirectional** fabric; a **second** and **third** ring stretched along **~90°** with roughly half the areal density of the previous dispersion ring and **vectors aligned ~90°**; plus **charcoal scattered** through those rings (outside the hearth). Every nivell 2 row has a P2→P3 vector. Large limestone **Block**s sit on the accumulation rim. Charcoal group colour is near-black (`#111111`).
 
 Load it with **Load sample**. Set **Draw** to **Vectors** or **Both** to show nivell 1 axes and the nivell 2 charcoal stretch. To isolate a level, set **Group → Field** to `nivell` and leave only that value enabled.
 
-Bundled remountings: after the sample is loaded, **Options → Refits → Load…** and choose `data/sample.refits` (same site metres as the CSV).
+Bundled remountings: after the sample is loaded, **Options → Refits → Load…** and choose `data/sample.refits` (site-wide) or `data/sampleLevel2.refits` (**nivell 2**: five hearth-ring pairs — RefitHearth3–4 cross through the accumulation; RefitHearth1, 2 and 5 stay local/non-crossing — plus six chains from that zone into the ~90° dispersion mantle at ~2.2–5.5 m).
 
 **Import CSV** also accepts this file: map P1 as the centre and P2/P3 as the vector ends.
 
@@ -147,6 +151,7 @@ The Group panel controls how the archaeological data is classified and displayed
 
 - **Field** — selects the attribute used to colour the points. It defaults to `group` after CSV import, or to the column mapped during import.
 - **Coloured chips** — one for each unique attribute value. Click a chip to show or hide that group.
+- **ALL** — On shows every group; Off hides every group (same end state as None On).
 - **None** — On hides every group while remembering the chip selection; Off restores that selection (or all groups if nothing was stashed).
 - **Empty values** — missing or empty attributes are displayed as `(empty)`.
 - **Load colours…** — optional ``.colors`` file (field sections + ``value;colour;shape``) shared with Lite / ARSYSplot. **Clear** drops it. Bundled example: `data/sample.colors`.
@@ -231,30 +236,54 @@ Vector display options remain disabled until the imported data contains orientat
 
 ### Last file and saved preferences
 
-**Load Data → Last** reloads the last CSV/spreadsheet used with this plugin (same import mapping). Display preferences (theme, Draw, Point/Vector/View options, Density parameters including Custom colours, Stretch Z, Cross-view, Group field and chips, XYZ filter spans, `.colors` / `.refits` paths, window size) are stored in QGIS settings (`QgsSettings`) and restored when you reopen the plugin. Opening the plugin does **not** auto-load the data file — use Last (or Import / Sample / layer). Profile picks, Measure and Find queries are not persisted.
+**Load Data → Last** reloads the last CSV/spreadsheet used with this plugin (same import mapping). Display preferences (theme, Draw, Point/Vector/View options, Density parameters including Custom colours, Stretch Z, Cross-view, **Plan Flip X/Y** (LONG/TRANS inherit; Z never flips), Group field and chips, XYZ filter spans, `.colors` / `.refits` paths, window size) are stored in QGIS settings (`QgsSettings`) and restored when you reopen the plugin. Opening the plugin does **not** auto-load the data file — use Last (or Import / Sample / layer). Profile picks, Measure and Find queries are not persisted.
+
+### Point store and large tables
+
+Every load builds a **`PointCloudStore`** (`point_cloud.py`): XYZ / Group filters run on NumPy arrays. Plan / LONG / TRANS draw through one LOD pipeline (same Model / size / colours). The dock gates on **store present** (`_has_point_store`), **lean shell** (`_is_lean_source` / `wants_lean_load`), and **far raster** (`wants_far_raster`) — there is no separate `_cloud_mode` fork.
+
+``CLOUD_THRESHOLD`` (**40 000**) is **not** a separate product mode. It only gates:
+
+- **Lean load** — Import / Use selected layer above the threshold keep a private **shell** (schema / CRS) instead of cloning every attribute. **To QGIS** materialises a full table from the backend layer or by re-reading the import file.
+- **Far count-raster** — when more than **15 000** filtered points remain, overview / Fit uses a count raster; markers appear after a moderate zoom (~**75%** of data span) or when ≤ 15 000 points remain in frame (LOD sample capped at 15 000).
+
+Below the threshold the same store pipeline runs with **near markers** for the full filter mask (no count raster). **Vectors / Size / Profile / 3D** use the store (P2→P3 and optional Size dims indexed at load); lean shells no longer leave those features empty.
+
+- **Flip X/Y** (`flip_view.py`) is view-only and does not change far↔near.
+- **Fit** returns to the full filtered footprint (and far when the raster policy applies).
+- Status: terracotta **Far** / **Near** header pill from filter size (static vs zoom: Far if &gt;15&nbsp;000, Near otherwise). Under Far, each pane / Zoom shows an in-plot Far/Near chip at bottom-left of the drawing area.
+- **Density KDE** uses the filter mask (LOD-sampled up to **50 000** points for Processing heatmap when larger).
+- **Find / hover / click** use the store index. In **far** mode, a click on the count raster opens the fiche of one random point from that cell (no zoom, no Find list).
 
 ### Density
 
 ARSYSplotQGIS can generate a kernel-density surface from the **currently filtered points**.
 
-Open the **Options → Density** tab to engage the surface (there is **no On switch**). Opening Density sets **Draw → None**. Density and **Profile** cannot show together: selecting one parks the other (A/B/Wide are kept). Opening **General** alone does not turn them off; use **General → Redraw** to park Density and Profile and show the loaded data.
+Open the **Options → Density** tab to engage the surface (there is **no On switch**). Entering Density hides point/vector symbols while Density is active (Draw chrome shows **None**) without permanently changing the global Draw choice, and sets **Show → Both** (heatmap + isolines); leaving Density or **Redraw** restores that Draw, and picking Points / Vectors / Both / None yourself shows or hides symbols for that Density session. Density and **Profile** cannot show together: selecting one parks the other (A/B/Wide are kept). Opening **General** alone does not turn them off; use **General → Redraw** to park Density and Profile and show the loaded data.
 
-Density calculations use QGIS Processing (**heatmap KDE**). The fill is the **styled KDE raster** — the same approach as QGIS layer styling — not contour polygons. Isolines are line overlays only (including the outer **Min** edge of the first class). Results stay in the plugin workspace and are not added to the QGIS project.
+Density calculations use QGIS Processing (**heatmap KDE**). The fill is the **styled KDE raster** — the same approach as QGIS layer styling — not contour polygons. Isolines are line overlays only (including the outer **Min** edge of the first class). Results stay in the plugin workspace until you send them out.
 
 | Control | Description |
 | --- | --- |
-| **Show** | Display Heatmap, Isolines or Both |
+| **Show** | Display Heatmap, Isolines or Both (default on enter: **Both**) |
 | **Fill** | **Bands** = discrete colour classes on the raster; **Cloud** = smooth interpolated colour. Same KDE either way. |
 | **Colour** | Select the colour palette (ARSYS, Viridis, Plasma, Magma, Inferno, **Custom**, etc.). **Invert** and, for Custom, **Start / End** colour buttons are under Resources → Density scale. |
-| **Min / Max** | One colour stretch for plan, X/Z and Y/Z. UI values are taken from the plan peak, then applied as **fractions of each view’s own peak** (Auto Max = 100% local peak). Below Min is not painted. |
-| **Auto** | Automatically set Min to the 2% cumulative cut of positive plan cells and Max to the plan peak |
+| **Min / Max** | One colour stretch for plan, X/Z and Y/Z. Default domain is **KDE** intensity (plan values, then fractions of each view’s own peak). With **Count units** On, Min/Max are find **Count** (same definition as Density grid Metric Count). Below Min is not painted; cells above Max keep the **top colour class**. |
+| **Auto** | **KDE:** Min ≈ 2% and Max ≈ 98% of positive plan cells. **Count units:** Min = 0 and Max = peak find Count on the Density-grid cell size. |
+| **Count units** | **Off** (default): Min / Max / Auto / Isolines / Resources Step and colour scale use KDE. **On:** the same controls use find Count. It is **exclusive with Resources → Density grid**: turning Count units On closes the grid and disables it until Count units is Off again. The soft density surface remains the active display. |
 | **Radius** | Kernel bandwidth, expressed in map units. **Auto** suggests a suitable radius and cell size based on the data extent. |
 | **Cell** | Raster cell size |
 | **Kernel** | Select the kernel function: Quartic, Triangular, Uniform, Triweight or Epanechnikov. Min/Max values are recalculated for each kernel. |
-| **Isolines** | Number of class breaks drawn as contour **lines** (optional **Labels**). |
+| **Isolines** | Number of class intervals between Min and Max (optional **Labels**). Synced with Resources → Density scale → **Step**: Step = (Max − Min) / Isolines. |
 | **Opacity** | Control heatmap fill opacity. Empty raster cells remain transparent. |
 
-Plan and sections do **not** share absolute KDE units. The Min/Max spinboxes are set from the plan; each view then uses the same relative stretch against **its own** peak (so Auto Max fills the tip on XY, X/Z and Y/Z alike).
+**Resources → Density scale → Step** is the class interval in the active domain (KDE or Count). Changing Step updates Isolines (clamped 3–16) and renormalises Step = (Max − Min) / Isolines; changing Isolines or Min/Max updates Step the other way. **Invert** and Custom Start/End remain beside the scale.
+
+**Resources → To QGIS** (while Density is active) adds layers to the QGIS legend: Plan KDE GeoTIFF (± isolines) when Density grid is **Off**; when Density grid is **On**, polygon **fill** caselles + **reticule** lines, and a third **values** labels layer when **Values** is On. Grid **CSV** export remains under Density grid. Save the layers yourself if you need them after closing the project. LONG/TRANS density surfaces are not published in this step.
+
+**Resources → Density grid**: aggregate the Plan KDE onto a coarser metre **Grid**, paint class-coloured cells on Plan (**On**), choose **Metric** (**KDE mean** or find **Count**), toggle **Values** labels, and **Export CSV**. Publish fill + reticule ± values via Resources → **To QGIS**. While **On**, the smooth KDE fill and isolines are hidden so the grid owns the Plan; **Off** restores them. **Count units** and **Density grid** are mutually exclusive: turning Count units On closes the grid and disables it until Count units is Off again. Removable Phase 2 unit (`density_grid.py` + dock/overlay hooks).
+
+Plan and sections do **not** share absolute KDE units. The Min/Max spinboxes are set from the plan; each view then uses the same relative stretch against **its own** peak. Crests above Max stay filled with the top class on XY, X/Z and Y/Z alike.
 
 For section views, kernel dimensions are adjusted to prevent circular kernels from becoming excessively large along the thinner Z axis.
 
@@ -264,13 +293,14 @@ For section views, kernel dimensions are adjusted to prevent circular kernels fr
 
 - **Wide** (cm) — full horizontal width of the strip, perpendicular to A→B (XY only; all Z included).
 - Open the tab → pick **A** then **B** on Plan (or type X/Y). Drag A/B afterwards to adjust.
-- **LONG** / **TRANS** show the profile sections; thin levels may auto-enable Stretch Z.
-- **Resources → Profile export** — CSV of points in the profile, and optional To QGIS memory layers for LONG/TRANS.
+- **LONG** / **TRANS** show the profile sections; A (red) and B (blue) sit just outside the top of each section (disc + letter), with a green chord on the top edge. Thin levels may auto-enable Stretch Z.
+- **Plan Export** (PNG/SVG) draws the green Wide band, A→B line and A/B marks (with points / vectors / Refits). **LONG/TRANS Export** includes the same outside A/B marks and green chord.
+- **Resources → Profile export** — CSV of points in the profile. LONG/TRANS (and Full table) via Resources → **To QGIS**.
 - **New Profile** clears A/B. Density is parked while Profile is active.
 
 ### Find
 
-**Options → Find** searches attributes with exact words (AND/OR). Hits appear in a table; click a row for a green ring on the three views and a detail card. **Clear selection**, **General → Redraw**, or ~15 s without a new selection removes the ring (query kept).
+**Options → Find** searches attributes with exact words (AND/OR). Hits appear in a table; click a row for a green ring on the three views and a detail card. **Clear selection** or **General → Redraw** removes the ring (query kept).
 
 ### Refits
 
@@ -298,7 +328,7 @@ Available export settings include:
 - Title and subtitle.
 - Resolution: **96, 150, 300 or 600 dpi**.
 - Metric axes.
-- Grid.
+- Grid (default **over** the drawing; optional **Grid down** when Axis grid is on).
 - Scale bar.
 - Group and density legends.
 

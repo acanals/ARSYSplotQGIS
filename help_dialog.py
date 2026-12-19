@@ -66,8 +66,11 @@ def _light_palette():
     return pal
 
 
-def show_help_dialog(parent=None):
-    """Modal browser with the same HTML as Help → Plugins → ARSYSplotQGIS."""
+def show_help_dialog(parent=None, fragment=None):
+    """Modal browser with the same HTML as Help → Plugins → ARSYSplotQGIS.
+
+    ``fragment`` is an optional HTML id (e.g. ``\"density\"``) to scroll to.
+    """
     path = help_html_path()
     if not os.path.isfile(path):
         return open_help_external()
@@ -117,7 +120,11 @@ def show_help_dialog(parent=None):
             'body { color:#1a1816; background-color:#ffffff; }'
             'a { color:#245a8c; }'
         )
-    browser.setSource(QUrl.fromLocalFile(path))
+    url = QUrl.fromLocalFile(path)
+    frag = str(fragment or "").strip().lstrip("#")
+    if frag:
+        url.setFragment(frag)
+    browser.setSource(url)
     layout.addWidget(browser, 1)
 
     buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)

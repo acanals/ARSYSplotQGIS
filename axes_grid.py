@@ -1,16 +1,15 @@
-# -*- coding: utf-8 -*-
 """Metric axes + grid overlay for the three projection canvases (Lite-style)."""
-from contextlib import suppress
 import math
+from contextlib import suppress
 
 from qgis.core import QgsPointXY, QgsRectangle
-from qgis.PyQt.QtCore import QPoint, QPointF, Qt, QRectF
+from qgis.PyQt.QtCore import QPoint, QPointF, QRectF, Qt
 from qgis.PyQt.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF
 from qgis.PyQt.QtWidgets import QWidget
 
-from .export_dialog import is_light_color, mm_to_px, pt_to_px
 from . import quadre_grid as QG
-
+from . import structures as ST
+from .export_dialog import is_light_color, mm_to_px, pt_to_px
 from .layers import (
     DEFAULT_MARKER,
     _symbol_marker_shape,
@@ -152,10 +151,17 @@ def _unpack_legend_item(item):
     return str(item), QColor('#888888'), DEFAULT_MARKER
 
 Z_STEPS = (0.01, 0.02, 0.05, 0.1, 0.2, 0.25, 0.5, 1, 2, 5, 10)
+# Section Z frame: real metres beyond data min/max (map units × Stretch Z).
+Z_AXIS_PAD_M = 0.30  # 30 cm
 
 
 def _is_planar(axis):
-    return axis in ('x', 'y')
+    """True for site Plan X/Y and Local Profile U/V (metric whole-metre frames).
+
+    Point coordinates on U/V stay at true cut metres; only Fit / ticks / grid
+    expand to complete metres so the axis language matches Planta.
+    """
+    return axis in ('x', 'y', 'u', 'v')
 
 
 def _floor_m(value):
@@ -166,19 +172,52 @@ def _ceil_m(value):
     return float(math.ceil(float(value) - 1e-9))
 
 
-def snap_world_rect(xmin, xmax, ymin, ymax, h_axis, v_axis):
-    """Expand planar sides to whole metres so the frame is complete squares."""
+def _z_pad_map(z_stretch):
+    """Real-metre Z margin expressed in map CRS (honours Stretch Z)."""
+    try:
+        s = float(z_stretch)
+    except (TypeError, ValueError):
+        s = 1.0
+    if s <= 1e-12:
+        s = 1.0
+    return float(Z_AXIS_PAD_M) * s
+
+
+def snap_world_rect(
+    xmin, xmax, ymin, ymax, h_axis, v_axis, z_stretch=1.0, pad_z=True,
+):
+    """Frame Plan / LONG / TRANS world bounds for axes and fit.
+
+    Planar axes (X/Y and Local Profile U/V) expand to whole metres. Section Z
+    opens by ±``Z_AXIS_PAD_M`` real metres beyond the data hug (map delta
+    scaled by ``z_stretch`` so labels stay true metres). Pass ``pad_z=False``
+    when the rect was already snapped (avoids stacking the Z margin).
+
+    Local U/V: points remain at true cut metres (e.g. TRANS ±Wide/2); the
+    frame nests that band inside complete metres (−1…+1 for a 20 cm Wide).
+    """
     xmin, xmax, ymin, ymax = float(xmin), float(xmax), float(ymin), float(ymax)
+    z_pad = _z_pad_map(z_stretch) if pad_z else 0.0
     if _is_planar(h_axis):
         xmin = _floor_m(xmin)
         xmax = _ceil_m(xmax)
         if xmax <= xmin:
             xmax = xmin + 1.0
+    elif h_axis == 'z' and pad_z:
+        xmin -= z_pad
+        xmax += z_pad
+        if xmax <= xmin:
+            xmax = xmin + 2.0 * z_pad
     if _is_planar(v_axis):
         ymin = _floor_m(ymin)
         ymax = _ceil_m(ymax)
         if ymax <= ymin:
             ymax = ymin + 1.0
+    elif v_axis == 'z' and pad_z:
+        ymin -= z_pad
+        ymax += z_pad
+        if ymax <= ymin:
+            ymax = ymin + 2.0 * z_pad
     return xmin, xmax, ymin, ymax
 
 
@@ -209,13 +248,15 @@ def snap_inward_rect(xmin, xmax, ymin, ymax, h_axis, v_axis):
     return xmin, xmax, ymin, ymax
 
 
-def snapped_data_extent(rect, h_axis, v_axis):
+def snapped_data_extent(rect, h_axis, v_axis, z_stretch=1.0, pad_z=True):
     if rect is None or rect.isEmpty():
         return rect
     x0, x1, y0, y1 = snap_world_rect(
         rect.xMinimum(), rect.xMaximum(),
         rect.yMinimum(), rect.yMaximum(),
         h_axis, v_axis,
+        z_stretch=z_stretch,
+        pad_z=pad_z,
     )
     return QgsRectangle(x0, y0, x1, y1)
 
@@ -223,9 +264,9 @@ def snapped_data_extent(rect, h_axis, v_axis):
 def _z_tick_limit(minv, maxv, step):
     """Emit enough ticks for the whole Z span (old hard 80 cut fine steps mid-axis)."""
     try:
-        need = int(math.ceil(
+        need = math.ceil(
             (float(maxv) - float(minv)) / max(abs(float(step)), 1e-12)
-        )) + 8
+        ) + 8
     except (TypeError, ValueError, OverflowError, ZeroDivisionError):
         need = 200
     return max(200, min(need, 8000))
@@ -286,21 +327,21 @@ def _ticks(minv, maxv, axis, px_span, z_step=None):
 
 
 def _line(painter, x1, y1, x2, y2):
-    p1 = QPoint(int(round(float(x1))), int(round(float(y1))))
-    p2 = QPoint(int(round(float(x2))), int(round(float(y2))))
+    p1 = QPoint(round(float(x1)), round(float(y1)))
+    p2 = QPoint(round(float(x2)), round(float(y2)))
     painter.drawLine(p1, p2)
 
 
 def _fmt(value, step, axis):
-    if axis in ('x', 'y') and step >= 1:
-        return str(int(round(value)))
+    if axis in ('x', 'y', 'u', 'v') and step >= 1:
+        return str(round(value))
     abs_s = abs(step)
     digits = 0
     if 0 < abs_s < 1:
-        digits = min(4, int(math.ceil(-math.log10(abs_s))))
+        digits = min(4, math.ceil(-math.log10(abs_s)))
     elif abs_s >= 1 and abs(value - round(value)) > 1e-6:
         digits = 1
-    return ('%%.%df' % digits) % value
+    return f'{value:.{digits}f}'
 
 
 # Preferred scale-bar ground length (Lite parity); may adapt at extreme 1∶N.
@@ -332,7 +373,7 @@ def pick_scale_bar_metres(scale_n):
             best = float(metres)
     if best_diff == float('inf'):
         rough = (target_mm * n) / 1000.0
-        best = max(0.5, float(('%.1g' % rough)))
+        best = max(0.5, float(f'{rough:.1g}'))
     return best
 
 
@@ -342,9 +383,9 @@ def _scale_bar_label(metres):
         return '50 cm'
     if m >= 1.0:
         if abs(m - round(m)) < 1e-9:
-            return '%d m' % int(round(m))
-        return '%g m' % m
-    return '%g cm' % (m * 100.0)
+            return f'{round(m):d} m'
+        return f'{m:g} m'
+    return f'{m * 100.0:g} cm'
 
 
 def _vertical_axis_ticks(ymin, ymax, v_axis, height_px, z_stretch=1.0, z_step=None):
@@ -389,13 +430,13 @@ def _z_axis_title(v_label, z_stretch=1.0):
     except (TypeError, ValueError):
         stretch = 1.0
     if v_label == 'Z' and stretch > 1.0 + 1e-9:
-        text = '%.3g' % stretch
+        text = f'{stretch:.3g}'
         if text.endswith('.00'):
             text = text[:-3]
         elif text.endswith('0') and '.' in text:
             text = text.rstrip('0').rstrip('.')
-        return '%s ×%s (m)' % (v_label, text)
-    return '%s (m)' % v_label
+        return f'{v_label} ×{text} (m)'
+    return f'{v_label} (m)'
 
 
 def paint_paper_axes(
@@ -414,7 +455,7 @@ def paint_paper_axes(
 
     ``stage``:
       - ``'all'`` — grid + chrome (legacy single pass)
-      - ``'grid'`` — metre network only (draw **under** map layers)
+      - ``'grid'`` — metre network only (caller chooses over/under map)
       - ``'chrome'`` — frame, ticks, labels, scale bar (draw **over** map)
 
     Returns ``(bar_metres, bar_px)`` for placing the 1∶N label next to the bar
@@ -536,7 +577,7 @@ def paint_paper_axes(
     font.setPixelSize(pt_to_px(9, dpi))
     painter.setFont(font)
     painter.setPen(TITLE_PAPER)
-    h_title = h_label if use_h else '%s (m)' % h_label
+    h_title = h_label if use_h else f'{h_label} (m)'
     painter.drawText(
         QRectF(left, bottom + mm_to_px(6.2, dpi), pw, mm_to_px(5, dpi)),
         Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
@@ -651,7 +692,7 @@ def _normalize_legend_blocks(blocks=None, items=None, field=None):
     """Return ``[(heading, items), …]`` from blocks or a single field+items.
 
     ``heading is None`` means no section title (item row only) — used when
-    Refits → Black collapses to a single ``Refit`` swatch.
+    Refits / Structures → Black collapses to a single swatch.
     """
     out = []
     if blocks is not None:
@@ -683,8 +724,9 @@ def paper_legend_plan(
 ):
     """Choose side (1 column) vs below (multi-column) for a complete legend.
 
-    ``blocks`` is optional ``[(heading, items), …]`` (Group + Refits). When
-    omitted, ``items`` + ``field`` form a single block (legacy callers).
+    ``blocks`` is optional ``[(heading, items), …]`` (Group + Refits +
+    Structures). When omitted, ``items`` + ``field`` form a single block
+    (legacy callers).
 
     Placement prefers leftover letterbox space / paper orientation when the
     sizes are provided; otherwise falls back to “fits in height → side”.
@@ -717,7 +759,7 @@ def paper_legend_plan(
     head_rows = max(0, n_heads) + max(0, n_heads - 1) * 0.4
     body_h = max(row_h, plot_h_px - head_h)
     rows_side = max(1, int(body_h / row_h))
-    n_eff = n + int(math.ceil(head_rows))
+    n_eff = n + math.ceil(head_rows)
 
     if n == 0 and n_heads == 0:
         return {
@@ -769,15 +811,15 @@ def paper_legend_plan(
         rows = 0
         for _h, its in cleaned:
             ni = len(its)
-            rows += max(1, int(math.ceil(ni / float(n_cols)))) if ni else 0
-        max_rows = max(2, int(math.ceil(max(n, 1) / 3.0)))
+            rows += max(1, math.ceil(ni / float(n_cols))) if ni else 0
+        max_rows = max(2, math.ceil(max(n, 1) / 3.0))
         while rows > max_rows and n_cols < max(n, 1):
             n_cols += 1
             rows = 0
             for _h, its in cleaned:
                 ni = len(its)
                 rows += (
-                    max(1, int(math.ceil(ni / float(n_cols)))) if ni else 0
+                    max(1, math.ceil(ni / float(n_cols))) if ni else 0
                 )
         col_w = min(natural_w, plot_w_px / float(max(n_cols, 1)))
     total_w = min(plot_w_px, n_cols * col_w)
@@ -792,6 +834,169 @@ def paper_legend_plan(
         'row_h': row_h, 'head_h': head_h, 'section_gap': section_gap,
         'n': n, 'blocks': cleaned,
     }
+
+
+def paint_paper_profile_corridor(
+    painter,
+    left,
+    top,
+    right,
+    bottom,
+    xmin,
+    xmax,
+    ymin,
+    ymax,
+    polygon_xy=None,
+    a=None,
+    b=None,
+    dpi=96,
+):
+    """Plan profile band + A→B line + endpoint marks on paper (map metres).
+
+    Coordinates must already be in the same map space as ``xmin…ymax``
+    (axis flip applied). Drawn over the map layers, under axis chrome.
+    """
+    dx = max(float(xmax) - float(xmin), 1e-9)
+    dy = max(float(ymax) - float(ymin), 1e-9)
+    pw = max(float(right) - float(left), 1.0)
+    ph = max(float(bottom) - float(top), 1.0)
+
+    def sx(x):
+        return float(left) + (float(x) - float(xmin)) / dx * pw
+
+    def sy(y):
+        return float(bottom) - (float(y) - float(ymin)) / dy * ph
+
+    has_poly = bool(polygon_xy) and len(polygon_xy) >= 3
+    has_a = a is not None and len(a) >= 2
+    has_b = b is not None and len(b) >= 2
+    if not has_poly and not has_a and not has_b:
+        return
+
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setClipRect(QRectF(left, top, right - left, bottom - top))
+
+    if has_poly:
+        pts = []
+        for pt in polygon_xy:
+            with suppress(TypeError, ValueError, IndexError):
+                pts.append(QPointF(sx(pt[0]), sy(pt[1])))
+        if len(pts) >= 3:
+            # Paper: readable green band (less neon than screen).
+            painter.setPen(QPen(QColor(0, 120, 40, 230), max(1.4, mm_to_px(0.25, dpi))))
+            painter.setBrush(QColor(40, 170, 70, 90))
+            painter.drawPolygon(QPolygonF(pts))
+
+    if has_a and has_b:
+        with suppress(TypeError, ValueError, IndexError):
+            painter.setPen(QPen(QColor(0, 110, 35, 240), max(1.6, mm_to_px(0.30, dpi))))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawLine(
+                QPointF(sx(a[0]), sy(a[1])),
+                QPointF(sx(b[0]), sy(b[1])),
+            )
+
+    def _endpoint(xy, label, fill):
+        if xy is None or len(xy) < 2:
+            return
+        with suppress(TypeError, ValueError, IndexError):
+            cx, cy = sx(xy[0]), sy(xy[1])
+            r = max(3.5, mm_to_px(1.1, dpi))
+            painter.setBrush(fill)
+            painter.setPen(QPen(QColor(255, 255, 255, 240), max(1.0, mm_to_px(0.2, dpi))))
+            painter.drawEllipse(QPointF(cx, cy), r, r)
+            font = QFont()
+            font.setPixelSize(max(9, pt_to_px(8, dpi)))
+            font.setBold(True)
+            painter.setFont(font)
+            painter.setPen(QPen(QColor(fill.red(), fill.green(), fill.blue(), 255)))
+            painter.drawText(
+                QRectF(cx + r + 2, cy - r - 2, mm_to_px(6, dpi), mm_to_px(4.5, dpi)),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                str(label),
+            )
+
+    if has_a:
+        _endpoint(a, "A", QColor(200, 25, 25, 245))
+    if has_b:
+        _endpoint(b, "B", QColor(20, 70, 200, 245))
+    painter.restore()
+
+
+def paint_paper_profile_section_marks(
+    painter,
+    left,
+    top,
+    right,
+    bottom,
+    xmin,
+    xmax,
+    ymin,
+    ymax,
+    marks=None,
+    dpi=96,
+):
+    """A/B discs + letters above LONG/TRANS; green chord on the top edge."""
+    _ = ymin, ymax, bottom
+    if not marks:
+        return
+    dx = max(float(xmax) - float(xmin), 1e-9)
+    pw = max(float(right) - float(left), 1.0)
+
+    def sx(x):
+        return float(left) + (float(x) - float(xmin)) / dx * pw
+
+    colors = {
+        "A": QColor(200, 25, 25, 245),
+        "B": QColor(20, 70, 200, 245),
+    }
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    # No plot clip — marks sit above the frame (outside the profile).
+    font = QFont()
+    font.setPixelSize(max(9, pt_to_px(8, dpi)))
+    font.setBold(True)
+    painter.setFont(font)
+    placed = []
+    r = max(3.0, mm_to_px(0.95, dpi))
+    for item in marks:
+        with suppress(TypeError, ValueError, IndexError):
+            h = float(item[0])
+            lab = str(item[1] or "").strip().upper()
+            if lab not in ("A", "B"):
+                continue
+            cx = sx(h)
+            # Keep true h; allow a little past the frame when A/B is outside data.
+            if cx < left - mm_to_px(12, dpi) or cx > right + mm_to_px(6, dpi):
+                continue
+            fill = colors[lab]
+            cy = float(top) - r - mm_to_px(0.4, dpi)
+            painter.setBrush(fill)
+            painter.setPen(
+                QPen(QColor(255, 255, 255, 240), max(1.0, mm_to_px(0.2, dpi)))
+            )
+            painter.drawEllipse(QPointF(cx, cy), r, r)
+            painter.setPen(
+                QPen(QColor(fill.red(), fill.green(), fill.blue(), 255))
+            )
+            painter.drawText(
+                QRectF(
+                    cx + r + mm_to_px(0.5, dpi),
+                    cy - mm_to_px(2.2, dpi),
+                    mm_to_px(5, dpi),
+                    mm_to_px(4.5, dpi),
+                ),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                lab,
+            )
+            placed.append(cx)
+    if len(placed) >= 2:
+        xs = sorted(placed)
+        painter.setPen(QPen(QColor(0, 110, 35, 220), max(1.4, mm_to_px(0.28, dpi))))
+        y_chord = float(top) + 1.0
+        painter.drawLine(QPointF(xs[0], y_chord), QPointF(xs[-1], y_chord))
+    painter.restore()
 
 
 def paper_legend_side_width_mm(plan, dpi=96.0):
@@ -818,7 +1023,7 @@ def paint_paper_legend(
     painter, items, field, x, top, bottom, dpi, ink, plan=None,
     type_scale=1.0, blocks=None,
 ):
-    """Full legend (side or below). Supports Group + Refits via ``blocks``.
+    """Full legend (side or below). Supports Group + Refits + Structures via ``blocks``.
 
     Returns width used (px).
     """
@@ -872,7 +1077,7 @@ def paint_paper_legend(
         metrics = painter.fontMetrics()
         n_sec = len(section_items)
         sec_rows = (
-            max(1, int(math.ceil(n_sec / float(max(n_cols, 1)))))
+            max(1, math.ceil(n_sec / float(max(n_cols, 1))))
             if place == 'below' and n_sec
             else n_sec
         )
@@ -920,6 +1125,9 @@ class AxesGridOverlay(QWidget):
         self.v_axis = v_axis
         self.h_label = h_label
         self.v_label = v_label
+        # Axis flip (view only): map metres = ± data metres about origin.
+        self.flip_h = False
+        self.flip_v = False
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
         self.setAutoFillBackground(False)
@@ -946,11 +1154,14 @@ class AxesGridOverlay(QWidget):
         self._profile_b = None
         self._profile_ab = None
         self._profile_click = None  # callback(px, py) while picking A/B
-        # Drag existing A/B: callback(which, map_x, map_y, phase) with
-        # phase in ('move', 'end'). which is 'A' or 'B'.
+        # Drag existing A/B: callback(which, data_x, data_y, phase) with
+        # phase in ('move', 'end'). which is 'A' or 'B'. Data metres =
+        # same space as Pick / corridor paint (Flip-aware).
         self._profile_drag = None
         self._profile_drag_which = None
         self._profile_hit_px = 12.0
+        # LONG/TRANS: ((h, 'A'|'B'), ...) in pane data metres; drawn at top.
+        self._profile_section_marks = None
         # True after a press that placed Profile A/B: skip Find on that release
         # (dock clears _profile_click before mouseRelease).
         self._suppress_point_click = False
@@ -963,6 +1174,9 @@ class AxesGridOverlay(QWidget):
         self._escape_cb = None  # callback() for Esc (measure cancel, …)
         # Click (no pan) on a point → Find fiche (dock callback(px, py)).
         self._point_click = None
+        # Density grid (Phase 2, removable): list of cell dicts or None.
+        self._density_grid_cells = None
+        self._density_grid_values = True
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         canvas.extentsChanged.connect(self.update)
         with suppress(AttributeError, RuntimeError, TypeError, ValueError):
@@ -975,6 +1189,12 @@ class AxesGridOverlay(QWidget):
         if on == self._show_grid:
             return
         self._show_grid = on
+        self.update()
+
+    def set_density_grid(self, cells, show_values=True):
+        """Density grid (Phase 2, removable). ``cells=None`` clears."""
+        self._density_grid_cells = list(cells) if cells else None
+        self._density_grid_values = bool(show_values)
         self.update()
 
     def set_square_grid(self, on):
@@ -1079,13 +1299,29 @@ class AxesGridOverlay(QWidget):
         self._profile_ab = (pa, pb) if (pa is not None and pb is not None) else None
         self.update()
 
+    def set_profile_section_marks(self, marks=None):
+        """A/B ticks at the top of LONG/TRANS. ``marks``: ``((h, label), ...)``."""
+        parsed = None
+        if marks:
+            out = []
+            for item in marks:
+                with suppress(TypeError, ValueError, IndexError):
+                    h = float(item[0])
+                    lab = str(item[1] or "").strip().upper()
+                    if lab in ("A", "B") and math.isfinite(h):
+                        out.append((h, lab))
+            parsed = tuple(out) if out else None
+        if parsed == getattr(self, "_profile_section_marks", None):
+            return
+        self._profile_section_marks = parsed
+        self.update()
+
     def set_z_stretch(self, stretch):
         try:
             s = float(stretch)
         except (TypeError, ValueError):
             s = 1.0
-        if s < 1.0:
-            s = 1.0
+        s = max(s, 1.0)
         if abs(s - self._z_stretch) < 1e-9:
             return
         self._z_stretch = s
@@ -1155,12 +1391,12 @@ class AxesGridOverlay(QWidget):
             return ''
         d = abs(float(dist_m))
         if d < 0.01:
-            return '%.1f mm' % (d * 1000.0)
+            return f'{d * 1000.0:.1f} mm'
         if d < 1.0:
-            return '%.1f cm' % (d * 100.0)
+            return f'{d * 100.0:.1f} cm'
         if d < 100.0:
-            return '%.2f m' % d
-        return '%.1f m' % d
+            return f'{d:.2f} m'
+        return f'{d:.1f} m'
 
     def set_z_step(self, step):
         """Fixed Z tick spacing in metres, or ``None`` / ≤0 for Auto."""
@@ -1196,24 +1432,35 @@ class AxesGridOverlay(QWidget):
         event.ignore()
 
     def _profile_map_to_screen(self, xy):
+        """Data metres → overlay pixels (same Flip path as corridor paint)."""
         if xy is None or self.canvas is None:
             return None
         try:
+            mx, my = self._data_to_map_xy(float(xy[0]), float(xy[1]))
             xform = self.canvas.getCoordinateTransform()
-            scr = xform.transform(QgsPointXY(float(xy[0]), float(xy[1])))
+            scr = xform.transform(QgsPointXY(mx, my))
             return float(scr.x()), float(scr.y())
         except (AttributeError, RuntimeError, TypeError, ValueError):
             return None
 
     def _profile_screen_to_map(self, px, py):
+        """Overlay pixels → canvas map metres (Measure; no data Flip)."""
         if self.canvas is None:
             return None
         try:
             xform = self.canvas.getCoordinateTransform()
-            pt = xform.toMapCoordinates(int(round(px)), int(round(py)))
+            pt = xform.toMapCoordinates(round(px), round(py))
             return float(pt.x()), float(pt.y())
         except (AttributeError, RuntimeError, TypeError, ValueError):
             return None
+
+    def _profile_screen_to_data(self, px, py):
+        """Overlay pixels → data metres (same Flip contract as Pick / paint)."""
+        xy = self._profile_screen_to_map(px, py)
+        if xy is None:
+            return None
+        # Flip about origin is involutive — same helper as data→map.
+        return self._data_to_map_xy(float(xy[0]), float(xy[1]))
 
     def _hit_profile_endpoint(self, px, py):
         """Return 'A' / 'B' if the cursor is on a profile mark (Plan only)."""
@@ -1265,7 +1512,7 @@ class AxesGridOverlay(QWidget):
         if which is None:
             return False
         self._profile_drag_which = None
-        xy = self._profile_screen_to_map(px, py)
+        xy = self._profile_screen_to_data(px, py)
         cb = getattr(self, '_profile_drag', None)
         if cb is not None and xy is not None:
             with suppress(AttributeError, RuntimeError, TypeError, ValueError):
@@ -1285,7 +1532,7 @@ class AxesGridOverlay(QWidget):
             if which is not None and getattr(self, '_profile_drag', None) is not None:
                 self._profile_drag_which = which
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)
-                xy = self._profile_screen_to_map(px, py)
+                xy = self._profile_screen_to_data(px, py)
                 cb = self._profile_drag
                 if cb is not None and xy is not None:
                     with suppress(AttributeError, RuntimeError, TypeError, ValueError):
@@ -1332,7 +1579,7 @@ class AxesGridOverlay(QWidget):
         px, py = float(pos.x()), float(pos.y())
         which = getattr(self, '_profile_drag_which', None)
         if which is not None:
-            xy = self._profile_screen_to_map(px, py)
+            xy = self._profile_screen_to_data(px, py)
             cb = getattr(self, '_profile_drag', None)
             if cb is not None and xy is not None:
                 with suppress(AttributeError, RuntimeError, TypeError, ValueError):
@@ -1361,9 +1608,10 @@ class AxesGridOverlay(QWidget):
         # Hover affordance near A/B (even while Pick cue is active).
         if self._hit_profile_endpoint(px, py) is not None:
             self.setCursor(Qt.CursorShape.OpenHandCursor)
-        elif getattr(self, '_measure_click', None) is not None:
-            self.setCursor(Qt.CursorShape.CrossCursor)
-        elif getattr(self, '_profile_click', None) is not None:
+        elif (
+            getattr(self, '_measure_click', None) is not None
+            or getattr(self, '_profile_click', None) is not None
+        ):
             self.setCursor(Qt.CursorShape.CrossCursor)
         cb = getattr(self, '_hover_move', None)
         if cb is not None:
@@ -1442,7 +1690,9 @@ class AxesGridOverlay(QWidget):
         """Workspace dock (Black switch, theme), if reachable."""
         w = self.parent()
         while w is not None:
-            if hasattr(w, '_refit_node_black') and hasattr(w, 'ui_theme'):
+            if hasattr(w, 'ui_theme') and (
+                hasattr(w, '_refit_node_black') or hasattr(w, '_structure_black')
+            ):
                 return w
             if hasattr(w, '_find_dock'):
                 with suppress(AttributeError, RuntimeError, TypeError, ValueError):
@@ -1505,7 +1755,7 @@ class AxesGridOverlay(QWidget):
             idx = layer.fields().lookupField(field_name)
             if idx >= 0:
                 try:
-                    present = set(group_label(v) for v in layer.uniqueValues(idx))
+                    present = {group_label(v) for v in layer.uniqueValues(idx)}
                 except (AttributeError, RuntimeError, TypeError, ValueError):
                     present = None
                 if present is not None:
@@ -1513,18 +1763,253 @@ class AxesGridOverlay(QWidget):
         items = [(lab, col, shp) for lab, _vk, col, shp in rows]
         return items, heading
 
-    def _legend_blocks(self, for_paper=False):
-        """Legend sections for the canvas: Group (points) and/or Refits.
+    def _legend_pane(self):
+        """PlotPane that owns this overlay's canvas (parent of the canvas)."""
+        canvas = self.canvas
+        if canvas is None:
+            return None
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            return canvas.parent()
+        return None
 
-        When Refits → **Black** is on, remountings share one ink and cannot be
-        told apart: the Refits block collapses to a single line + ``Refit``.
-        Paper export always uses black ink for that swatch.
+    def _legend_structure_layers(self, dock=None):
+        """Plan line+area (or section) layers for this pane.
+
+        Prefer dock-owned layers via ``_structure_layers_for_pane`` so the
+        legend always sees both plan halves — canvas.layers() alone can miss
+        the area layer depending on stack timing.
+        """
+        dock = dock if dock is not None else self._legend_dock()
+        out = []
+        seen = set()
+
+        def _add(lyr):
+            if lyr is None or id(lyr) in seen:
+                return
+            try:
+                if int(lyr.featureCount()) <= 0:
+                    return
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                return
+            seen.add(id(lyr))
+            out.append(lyr)
+
+        pane = self._legend_pane()
+        if dock is not None and pane is not None:
+            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                if dock._structures_projected():
+                    st_line, st_area = dock._structure_layers_for_pane(pane)
+                    _add(st_line)
+                    _add(st_area)
+        canvas = self.canvas
+        if canvas is not None:
+            for lyr in (canvas.layers() or []):
+                if lyr is None:
+                    continue
+                kind = str(lyr.customProperty('arsysplotqgis') or '')
+                if kind in ('structures', 'structures-section'):
+                    _add(lyr)
+        return out
+
+    def _legend_structure_ids_on_layers(self, layers):
+        """Feature ``id`` values present on structure layers (int when possible)."""
+        ids = set()
+        for layer in layers or ():
+            if layer is None:
+                continue
+            idx = -1
+            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                idx = layer.fields().lookupField('id')
+            if idx < 0:
+                continue
+            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                for v in layer.uniqueValues(idx):
+                    try:
+                        ids.add(int(v))
+                    except (TypeError, ValueError):
+                        ids.add(group_label(v))
+        return ids
+
+    def _legend_structure_items_from_dock(self, dock, layer_ids=None):
+        """Legend rows from records + styles (On / chips / XYZ), not renderers.
+
+        ``layer_ids`` — when set, keep only ids drawn on this pane (section
+        cuts). Plan passes both line and area feature ids.
+        """
+        records = list(getattr(dock, '_structure_records', None) or [])
+        if not records:
+            return []
+        vis = getattr(dock, '_structure_visible', None)
+        ranges = None
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            ranges = dock._xyz_filter_ranges()
+        styles = {}
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            styles = dict(dock._effective_structure_styles() or {})
+        chip_colors = getattr(dock, '_structure_colors', None) or {}
+        rows = []
+        for rec in records:
+            rid = rec.get('id')
+            if rid is None:
+                continue
+            if vis is not None and rid not in vis:
+                continue
+            if not ST.structure_in_xyz(rec, ranges):
+                continue
+            if layer_ids is not None and rid not in layer_ids:
+                # Also accept string keys from uniqueValues quirks.
+                if str(rid) not in layer_ids and group_label(rid) not in layer_ids:
+                    continue
+            name = str(rec.get('name') or '').strip() or str(rid)
+            st = dict(styles.get(str(rid)) or {})
+            color = QColor(
+                st.get('color')
+                or chip_colors.get(str(rid))
+                or '#888888'
+            )
+            if not color.isValid():
+                color = QColor('#888888')
+            kind = str(rec.get('kind') or '').strip().lower()
+            shape = 'square' if kind == ST.KIND_AREA or kind == 'area' else 'line'
+            try:
+                sort_key = int(rid)
+            except (TypeError, ValueError):
+                sort_key = rid
+            rows.append((sort_key, name, color, shape))
+        rows.sort(key=lambda row: (isinstance(row[0], str), row[0], row[1]))
+        return [(lab, col, shp) for _sk, lab, col, shp in rows]
+
+    def _legend_from_structure_layers(self, layers):
+        """Merge plan line+area (or section) categories into legend items.
+
+        Fallback when dock records are unavailable. Lines/curves → line
+        swatch; areas → filled square. Dedupes by structure ``id``.
+        """
+        by_id = {}  # value_key -> (sort_key, label, color, shape)
+        for layer in layers or ():
+            if layer is None:
+                continue
+            try:
+                if int(layer.featureCount()) <= 0:
+                    continue
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                continue
+            renderer = layer.renderer()
+            if renderer is None or not hasattr(renderer, 'categories'):
+                continue
+            is_area = False
+            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                # QgsWkbTypes.GeometryType: 0=Point, 1=Line, 2=Polygon
+                is_area = int(layer.geometryType()) == 2
+            present = None
+            idx = -1
+            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                idx = layer.fields().lookupField('id')
+            if idx < 0 and hasattr(renderer, 'classAttribute'):
+                with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                    raw = (renderer.classAttribute() or '').strip()
+                    if raw:
+                        idx = layer.fields().lookupField(raw)
+            if idx >= 0:
+                with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                    present = {group_label(v) for v in layer.uniqueValues(idx)}
+            try:
+                cats = renderer.categories()
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                continue
+            for cat in cats:
+                value_key = group_label(cat.value())
+                if present is not None and value_key not in present:
+                    continue
+                if value_key in by_id:
+                    continue
+                label = (cat.label() or '').strip() or value_key
+                color = QColor('#888888')
+                sym = cat.symbol()
+                if sym is not None:
+                    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                        paint = _symbol_paint_color(sym)
+                        if paint is not None and paint.isValid():
+                            color = QColor(paint)
+                        else:
+                            color = QColor(sym.color())
+                shape = 'square' if is_area else 'line'
+                try:
+                    sort_key = int(cat.value())
+                except (TypeError, ValueError):
+                    try:
+                        sort_key = int(value_key)
+                    except (TypeError, ValueError):
+                        sort_key = value_key
+                by_id[value_key] = (sort_key, label, color, shape)
+        ordered = sorted(
+            by_id.values(),
+            key=lambda row: (isinstance(row[0], str), row[0], row[1]),
+        )
+        return [(lab, col, shp) for _sk, lab, col, shp in ordered]
+
+    def _legend_mono_ink(self, dock, for_paper=False):
+        """Black-switch swatch: paper always dark ink; screen follows chrome."""
+        if for_paper:
+            return QColor(PAPER_INK)
+        dark = True
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            dark = str(getattr(dock, 'ui_theme', 'dark') or '') == 'dark'
+        return QColor('#ffffff' if dark else PAPER_INK.name())
+
+    def _legend_structure_block(self, dock, for_paper=False):
+        """Structures legend section, or ``None`` when nothing to list."""
+        structure_lyrs = self._legend_structure_layers(dock)
+        projected = False
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            projected = bool(dock and dock._structures_projected())
+        if not structure_lyrs and not projected:
+            return None
+        black_on = False
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            black_on = bool(dock._structure_black()) if dock else False
+        if black_on:
+            ink = self._legend_mono_ink(dock, for_paper=for_paper)
+            return (None, [('Structure', ink, 'line')])
+        # Plan: always list every On/chip/XYZ structure from records (line +
+        # area live on sibling layers — canvas alone often exposes only lines).
+        # LONG/TRANS: keep ids that actually cut into the section layer.
+        layer_ids = None
+        pane_key = None
+        pane = self._legend_pane()
+        if dock is not None and pane is not None:
+            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                pane_key, _pts = dock._pane_key_and_points(pane)
+        if pane_key in ('long', 'trans'):
+            layer_ids = self._legend_structure_ids_on_layers(structure_lyrs) or None
+        items = []
+        if dock is not None:
+            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                items = self._legend_structure_items_from_dock(
+                    dock, layer_ids=layer_ids,
+                )
+        if not items and structure_lyrs:
+            items = self._legend_from_structure_layers(structure_lyrs)
+        if not items:
+            return None
+        return ('Structures', items)
+
+    def _legend_blocks(self, for_paper=False):
+        """Legend sections: Group (points), Refits, and/or Structures.
+
+        When Refits / Structures → **Black** is on, that block collapses to a
+        single monochrome swatch (``Refit`` / ``Structure``). Paper export
+        always uses black ink for those swatches.
         """
         canvas = self.canvas
         if canvas is None:
             return []
         layers = [lyr for lyr in (canvas.layers() or []) if lyr is not None]
-        if not layers:
+        dock = self._legend_dock()
+        structure_block = None
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            structure_block = self._legend_structure_block(dock, for_paper=for_paper)
+        if not layers and not structure_block:
             return []
         point_lyr = None
         refit_lyr = None
@@ -1537,7 +2022,7 @@ class AxesGridOverlay(QWidget):
         if point_lyr is None:
             for lyr in layers:
                 kind = str(lyr.customProperty('arsysplotqgis') or '')
-                if kind.startswith('refits') or kind.startswith('density'):
+                if kind.startswith(('refits', 'density', 'structures')):
                     continue
                 rend = lyr.renderer() if hasattr(lyr, 'renderer') else None
                 if rend is not None and hasattr(rend, 'categories'):
@@ -1549,27 +2034,19 @@ class AxesGridOverlay(QWidget):
             if items:
                 blocks.append((heading or 'Group', items))
         if refit_lyr is not None and refit_lyr.featureCount() > 0:
-            dock = self._legend_dock()
             black_on = False
             with suppress(AttributeError, RuntimeError, TypeError, ValueError):
                 black_on = bool(dock._refit_node_black()) if dock else False
             if black_on:
-                # Screen: white on Dark chrome; paper: always black.
-                if for_paper:
-                    ink = QColor(PAPER_INK)
-                else:
-                    dark = True
-                    with suppress(
-                        AttributeError, RuntimeError, TypeError, ValueError
-                    ):
-                        dark = str(getattr(dock, 'ui_theme', 'dark') or '') == 'dark'
-                    ink = QColor('#ffffff' if dark else PAPER_INK.name())
+                ink = self._legend_mono_ink(dock, for_paper=for_paper)
                 # No section title: one swatch row "━ Refit".
                 blocks.append((None, [('Refit', ink, 'line')]))
             else:
                 items, _h = self._legend_from_layer(refit_lyr, force_line=True)
                 if items:
                     blocks.append(('Refits', items))
+        if structure_block is not None:
+            blocks.append(structure_block)
         return blocks
 
     def _legend_entries(self):
@@ -1594,24 +2071,62 @@ class AxesGridOverlay(QWidget):
     def paint_onto(self, painter):
         self._paint_axes(painter)
 
+    def _data_to_map_xy(self, x, y):
+        mx, my = float(x), float(y)
+        if getattr(self, "flip_h", False):
+            mx = -mx
+        if getattr(self, "flip_v", False):
+            my = -my
+        return mx, my
+
     def _data_rect(self):
+        """Data footprint for the axis frame — planar whole metres; Z ± pad."""
         canvas = self.canvas
         if canvas is None:
             return None
         ext = getattr(canvas, '_data_ext', None)
-        if ext is not None and not ext.isEmpty():
-            return QgsRectangle(ext)
-        ext = padded_data_extent(canvas.layers() or [])
-        if ext is not None and not ext.isEmpty():
-            return ext
-        return None
+        # _data_ext from fit/ensure is already Z-padded; raw layer bbox is not.
+        pad_z = False
+        if ext is None or ext.isEmpty():
+            ext = padded_data_extent(canvas.layers() or [])
+            pad_z = True
+        if ext is None or ext.isEmpty():
+            return None
+        # Include Profile A/B on LONG/TRANS even when an endpoint is outside
+        # the find cloud (marks are data metres → map via flip).
+        marks = getattr(self, "_profile_section_marks", None)
+        if marks and self.v_axis == "z":
+            with suppress(TypeError, ValueError, AttributeError, RuntimeError):
+                xs = [float(ext.xMinimum()), float(ext.xMaximum())]
+                for h, _lab in marks:
+                    mh, _mz = self._data_to_map_xy(float(h), 0.0)
+                    xs.append(float(mh))
+                if len(xs) >= 3:
+                    ext = QgsRectangle(
+                        min(xs),
+                        float(ext.yMinimum()),
+                        max(xs),
+                        float(ext.yMaximum()),
+                    )
+        # Planar: complete excavation metres. Z: ±Z_AXIS_PAD_M once from raw.
+        snapped = snapped_data_extent(
+            ext,
+            self.h_axis,
+            self.v_axis,
+            z_stretch=self.z_stretch(),
+            pad_z=pad_z,
+        )
+        if snapped is not None and not snapped.isEmpty():
+            return QgsRectangle(snapped)
+        return QgsRectangle(ext)
 
     def _plot_frame(self, xform, w, h):
         """Axis box of the data footprint (small pad), clamped to the pane.
 
-        Fit keeps isotropic metres (letterbox). Planar tick bounds stay on
-        whole metres (Lite ``tickMin/Max``) so grid cells are always 1 m even
-        after the screen clamp makes ``xmin…ymax`` slightly fractional.
+        Fit keeps isotropic metres (letterbox). Planar tick bounds (X/Y on
+        Plan; U/V or X/Y on LONG/TRANS) stay on whole metres so end cells are
+        complete metres — never a fringe. Local U/V nests the true cut band
+        inside that box. Z opens by ±``Z_AXIS_PAD_M`` real metres beyond the data.
         """
         pad_l, pad_r, pad_t, pad_b = self.pads()
         panel_left, panel_right = float(pad_l), float(w - pad_r)
@@ -1622,10 +2137,13 @@ class AxesGridOverlay(QWidget):
         tick_xmin = tick_xmax = tick_ymin = tick_ymax = None
         data = self._data_rect()
         if data is not None and not data.isEmpty():
+            # _data_rect already applied Z pad; only re-assert planar metres.
             x0, x1, y0, y1 = snap_world_rect(
                 data.xMinimum(), data.xMaximum(),
                 data.yMinimum(), data.yMaximum(),
                 self.h_axis, self.v_axis,
+                z_stretch=self.z_stretch(),
+                pad_z=False,
             )
             tick_xmin, tick_xmax, tick_ymin, tick_ymax = x0, x1, y0, y1
             p_tl = xform.transform(QgsPointXY(x0, y1))
@@ -1642,10 +2160,14 @@ class AxesGridOverlay(QWidget):
             # the full pane → enormous empty grid with the profile as a "fly".
             # Pad the thin screen axis around the data; never jump to full panel
             # while we still have a usable tick footprint.
+            #
+            # Local Profile U/V: H is already a whole-metre metric box; do not
+            # widen further in screen space past that frame.
+            local_uv = str(self.h_axis or '').strip().lower() in ('u', 'v')
             if self.v_axis == 'z' and (
                 right - left < 20 or bottom - top < 20
             ):
-                if right - left < 20:
+                if right - left < 20 and not local_uv:
                     mid = 0.5 * (left + right)
                     half = max(
                         28.0, 0.5 * (right - left),
@@ -1665,13 +2187,13 @@ class AxesGridOverlay(QWidget):
                 left, right, top, bottom = (
                     panel_left, panel_right, panel_top, panel_bottom
                 )
-        tl = xform.toMapCoordinates(int(round(left)), int(round(top)))
-        br = xform.toMapCoordinates(int(round(right)), int(round(bottom)))
+        tl = xform.toMapCoordinates(round(left), round(top))
+        br = xform.toMapCoordinates(round(right), round(bottom))
         xmin = min(tl.x(), br.x())
         xmax = max(tl.x(), br.x())
         ymin = min(tl.y(), br.y())
         ymax = max(tl.y(), br.y())
-        # Fallback tick bounds when no data rect: still whole metres on planar axes.
+        # Fallback tick bounds when no data rect: whole metres on planar axes.
         if tick_xmin is None:
             if _is_planar(self.h_axis):
                 tick_xmin, tick_xmax = _floor_m(xmin), _ceil_m(xmax)
@@ -1804,11 +2326,14 @@ class AxesGridOverlay(QWidget):
         font.setPixelSize(10)
         p.setFont(font)
         p.setPen(label)
+        flip_h = bool(getattr(self, "flip_h", False))
+        flip_v = bool(getattr(self, "flip_v", False))
         for tick in h_labels:
             x = sx(tick)
             if x < left - 4 or x > right + 4:
                 continue
-            text = fmt_h(tick) if use_h else _fmt(tick, h_step, self.h_axis)
+            lab = -tick if flip_h else tick
+            text = fmt_h(lab) if use_h else _fmt(lab, h_step, self.h_axis)
             p.drawText(
                 QRectF(x - 28, bottom + 7, 56, 16),
                 Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
@@ -1828,7 +2353,8 @@ class AxesGridOverlay(QWidget):
                 and abs(y - last_label_y) < 11
             ):
                 continue
-            text = fmt_v(lab_v) if use_v else _fmt(lab_v, v_step, self.v_axis)
+            lab = -lab_v if flip_v else lab_v
+            text = fmt_v(lab) if use_v else _fmt(lab, v_step, self.v_axis)
             p.drawText(
                 QRectF(28, y - 8, left - 36, 16),
                 Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
@@ -1837,7 +2363,7 @@ class AxesGridOverlay(QWidget):
             last_label_y = y
 
         p.setPen(title)
-        h_title = self.h_label if use_h else '%s (m)' % self.h_label
+        h_title = self.h_label if use_h else f'{self.h_label} (m)'
         p.drawText(
             QRectF(left, bottom + 30, right - left, 18),
             Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
@@ -1857,9 +2383,92 @@ class AxesGridOverlay(QWidget):
         )
         p.restore()
         self._paint_profile_corridor(p, xform, left, right, top, bottom)
+        self._paint_profile_section_marks(
+            p,
+            xform,
+            left,
+            right,
+            top,
+            bottom,
+            xmin,
+            xmax,
+            ymin,
+            ymax,
+        )
+        self._paint_density_grid(p, xform, left, right, top, bottom)
         self._paint_measure(p, xform, left, right, top, bottom)
         self._paint_cross_hover(p, xform, left, right, top, bottom)
         self._paint_selection_mark(p, xform, left, right, top, bottom)
+
+    def _paint_density_grid(self, p, xform, left, right, top, bottom):
+        """Density grid (Phase 2, removable): class fills + optional values."""
+        cells = getattr(self, '_density_grid_cells', None)
+        if not cells or xform is None:
+            return
+        show_values = bool(getattr(self, '_density_grid_values', True))
+        p.save()
+        p.setClipRect(QRectF(left, top, right - left, bottom - top))
+        base_font = QFont(p.font())
+        for cell in cells:
+            try:
+                x0 = float(cell['x_min'])
+                x1 = float(cell['x_max'])
+                y0 = float(cell['y_min'])
+                y1 = float(cell['y_max'])
+                color = cell.get('color')
+                label = str(cell.get('label') or '').strip()
+                if not label:
+                    val = float(cell.get('value', cell.get('kde') or 0.0))
+                    label = f'{val:.0f}' if val >= 10.0 else f'{val:.1f}'
+            except (KeyError, TypeError, ValueError):
+                continue
+            if color is None or not isinstance(color, QColor):
+                color = QColor(80, 160, 80, 110)
+            try:
+                x0, y0 = self._data_to_map_xy(x0, y0)
+                x1, y1 = self._data_to_map_xy(x1, y1)
+                tl = xform.transform(QgsPointXY(x0, y1))
+                br = xform.transform(QgsPointXY(x1, y0))
+                rect = QRectF(tl.x(), tl.y(), br.x() - tl.x(), br.y() - tl.y()).normalized()
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                continue
+            if rect.width() < 1.0 or rect.height() < 1.0:
+                continue
+            fill = QColor(color)
+            if fill.alpha() > 160:
+                fill.setAlpha(110)
+            p.fillRect(rect, fill)
+            p.setPen(QPen(QColor(0, 0, 0, 200), 0.4))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(rect)
+            if not show_values:
+                continue
+            # Scale type to the cell — Fit zoom must not be required to read Values.
+            rw = float(rect.width())
+            rh = float(rect.height())
+            if rw < 5.0 or rh < 5.0:
+                continue
+            fs = max(4.0, min(9.0, min(rw * 0.38, rh * 0.52)))
+            font = QFont(base_font)
+            font.setPointSizeF(fs)
+            p.setFont(font)
+            fm = QFontMetrics(font)
+
+            def _text_w(metrics, text):
+                if hasattr(metrics, "horizontalAdvance"):
+                    return float(metrics.horizontalAdvance(text))
+                return float(metrics.width(text))
+
+            if _text_w(fm, label) > rw * 0.96 or fm.height() > rh * 0.96:
+                fs2 = max(3.5, fs * 0.82)
+                font.setPointSizeF(fs2)
+                p.setFont(font)
+                fm = QFontMetrics(font)
+                if _text_w(fm, label) > rw * 0.98 or fm.height() > rh * 0.98:
+                    continue
+            p.setPen(QPen(QColor(20, 20, 20, 220)))
+            p.drawText(rect, int(Qt.AlignmentFlag.AlignCenter), label)
+        p.restore()
 
     def _paint_measure(self, p, xform, left, right, top, bottom):
         """Two-point distance: line + endpoints + real-metre label."""
@@ -1971,6 +2580,7 @@ class AxesGridOverlay(QWidget):
             pts = []
             for mx, my in poly:
                 try:
+                    mx, my = self._data_to_map_xy(mx, my)
                     scr = xform.transform(QgsPointXY(mx, my))
                     pts.append(QPointF(float(scr.x()), float(scr.y())))
                 except (AttributeError, RuntimeError, TypeError, ValueError):
@@ -1983,8 +2593,10 @@ class AxesGridOverlay(QWidget):
                 p.drawPolygon(QPolygonF(pts))
         if pa is not None and pb is not None:
             with suppress(AttributeError, RuntimeError, TypeError, ValueError):
-                s0 = xform.transform(QgsPointXY(pa[0], pa[1]))
-                s1 = xform.transform(QgsPointXY(pb[0], pb[1]))
+                a0, a1 = self._data_to_map_xy(pa[0], pa[1])
+                b0, b1 = self._data_to_map_xy(pb[0], pb[1])
+                s0 = xform.transform(QgsPointXY(a0, a1))
+                s1 = xform.transform(QgsPointXY(b0, b1))
                 p.setPen(QPen(QColor(0, 140, 40, 240), 2.4))
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawLine(
@@ -1992,8 +2604,14 @@ class AxesGridOverlay(QWidget):
                     QPointF(float(s1.x()), float(s1.y())),
                 )
         # A = red, B = blue (matches Pick A / Pick B cues).
-        self._paint_profile_endpoint(p, xform, pa, 'A', QColor(220, 30, 30, 245))
-        self._paint_profile_endpoint(p, xform, pb, 'B', QColor(30, 90, 230, 245))
+        pa_m = (
+            self._data_to_map_xy(pa[0], pa[1]) if pa is not None else None
+        )
+        pb_m = (
+            self._data_to_map_xy(pb[0], pb[1]) if pb is not None else None
+        )
+        self._paint_profile_endpoint(p, xform, pa_m, 'A', QColor(220, 30, 30, 245))
+        self._paint_profile_endpoint(p, xform, pb_m, 'B', QColor(30, 90, 230, 245))
         p.setClipping(False)
 
     def _paint_profile_endpoint(self, p, xform, xy, label, fill=None):
@@ -2022,6 +2640,80 @@ class AxesGridOverlay(QWidget):
             str(label),
         )
 
+    def _paint_profile_section_marks(
+        self,
+        p,
+        xform,
+        left,
+        right,
+        top,
+        bottom,
+        xmin=None,
+        xmax=None,
+        ymin=None,
+        ymax=None,
+    ):
+        """A/B discs + letters above LONG/TRANS; green chord on the top edge.
+
+        Screen X uses the same canvas ``xform`` as axis ticks (not a linear
+        left↔xmin map), so Flip / letterbox stay aligned with section points.
+        """
+        _ = bottom, xmax
+        if self.v_axis != "z":
+            return
+        marks = getattr(self, "_profile_section_marks", None)
+        if not marks or xform is None:
+            return
+        # Same reference Y as axis ``sx`` in ``_paint_axes``.
+        y_ref = float(ymin) if ymin is not None else 0.0
+
+        def screen_x(h_data):
+            """Data metres → plot pixel X (identical path to grid ticks)."""
+            mh, _mz = self._data_to_map_xy(float(h_data), 0.0)
+            return float(xform.transform(QgsPointXY(mh, y_ref)).x())
+
+        colors = {
+            "A": QColor(220, 30, 30, 245),
+            "B": QColor(30, 90, 230, 245),
+        }
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        font = QFont()
+        font.setPixelSize(11)
+        font.setBold(True)
+        p.setFont(font)
+        placed = []
+        r = 4.5
+        for h, lab in marks:
+            cx = None
+            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                cx = screen_x(h)
+            if cx is None:
+                continue
+            # Keep true h; allow a little past the data frame (side pad) so an
+            # endpoint outside the cloud still shows after fit expansion.
+            if cx < left - 56 or cx > right + 20:
+                continue
+            fill = colors.get(lab, QColor(30, 160, 60, 240))
+            cy = float(top) - r - 1.0
+            if cy < r + 0.5:
+                cy = r + 0.5
+            p.setBrush(fill)
+            p.setPen(QPen(QColor(255, 255, 255, 235), 1.3))
+            p.drawEllipse(QPointF(cx, cy), r, r)
+            ink = QColor(fill.red(), fill.green(), fill.blue(), 255)
+            p.setPen(QPen(ink))
+            p.drawText(
+                QRectF(cx + r + 2, cy - 8, 16, 16),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                str(lab),
+            )
+            placed.append(cx)
+        if len(placed) >= 2:
+            xs = sorted(placed)
+            p.setPen(QPen(QColor(0, 140, 40, 220), 2.0))
+            y_chord = float(top) + 1.0
+            p.drawLine(QPointF(xs[0], y_chord), QPointF(xs[-1], y_chord))
+
     def _paint_cross_hover(self, p, xform, left, right, top, bottom):
         """Blue ring (other panes) or filled disc (source pane) — Lite-style."""
         role = self._hover_role
@@ -2029,7 +2721,9 @@ class AxesGridOverlay(QWidget):
         if role is None or xy is None or xform is None:
             return
         try:
-            scr = xform.transform(QgsPointXY(xy[0], xy[1]))
+            # Stored as data metres; Flip CRS needs map space (same as axes).
+            mx, my = self._data_to_map_xy(xy[0], xy[1])
+            scr = xform.transform(QgsPointXY(mx, my))
             cx, cy = float(scr.x()), float(scr.y())
         except (AttributeError, RuntimeError, TypeError, ValueError):
             return
@@ -2058,7 +2752,10 @@ class AxesGridOverlay(QWidget):
         if xy is None or xform is None:
             return
         try:
-            scr = xform.transform(QgsPointXY(xy[0], xy[1]))
+            # Data metres → map (Flip H/V). Without this, Plan/LONG (which
+            # inherit Flip X) miss the ring while TRANS often still shows it.
+            mx, my = self._data_to_map_xy(xy[0], xy[1])
+            scr = xform.transform(QgsPointXY(mx, my))
             cx, cy = float(scr.x()), float(scr.y())
         except (AttributeError, RuntimeError, TypeError, ValueError):
             return
@@ -2163,5 +2860,5 @@ class AxesGridOverlay(QWidget):
             p.drawText(
                 QRectF(lx, ly, max_w, row_h),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                '+%d more' % omitted,
+                f'+{omitted:d} more',
             )

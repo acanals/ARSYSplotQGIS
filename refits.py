@@ -537,11 +537,12 @@ def count_vertices_in_xy_box(records, xmin, xmax, ymin, ymax):
 def xy_alignment_issue(records, source_xyz):
     """Return a short English warning if remountings sit outside the point cloud.
 
-    ``source_xyz`` is the dict from ``layers.xyz_extent`` (keys ``x``, ``y``).
-    Remountings are assumed to use the **same metres / site grid** as the
-    loaded excavation points (not a separate CRS transform).
+    ``source_xyz`` is the dict from ``layers.xyz_extent`` / store ``extent``
+    (keys ``x``, ``y``). Remountings are assumed to use the **same metres /
+    site grid** as the loaded excavation points (not a separate CRS transform).
 
-    Returns ``None`` when XY ranges overlap (with a modest pad).
+    Returns ``None`` when XY ranges overlap (with a modest pad), when the
+    source extent is unknown, or when it looks like the empty-layer sentinel.
     """
     span = records_xy_span(records)
     if span is None or not source_xyz:
@@ -556,6 +557,17 @@ def xy_alignment_issue(records, source_xyz):
         sx0, sx1 = sx1, sx0
     if sy1 < sy0:
         sy0, sy1 = sy1, sy0
+    # Former lean fallback was (0,1)×(0,1) — never reject against that ghost.
+    if (
+        abs(sx0) < 1e-6
+        and abs(sx1 - 1.0) < 1e-6
+        and abs(sy0) < 1e-6
+        and abs(sy1 - 1.0) < 1e-6
+    ):
+        return None
+    # Tiny bogus box (< 2 m) with origin near 0,0 → treat as unknown.
+    if (sx1 - sx0) <= 2.0 and (sy1 - sy0) <= 2.0 and max(abs(sx0), abs(sy0)) < 2.0:
+        return None
     # Pad by 25% of each span (min 2 m) so thin clouds still accept nearby tips.
     pad_x = max(2.0, 0.25 * (sx1 - sx0))
     pad_y = max(2.0, 0.25 * (sy1 - sy0))
@@ -651,13 +663,8 @@ def _project_vertex(pt, mode, stretch, profile):
             return None
         if not P.in_corridor(x, y, frame, wide_m):
             return None
-        uv = P.to_uv(x, y, frame)
-        if uv is None:
-            return None
-        if mode == 'long':
-            h = P.long_h_from_uv(uv[0], frame)
-        else:
-            h = P.trans_h_from_xy(x, y, frame)
+        proj = P.normalize_projection(profile.get('projection'))
+        h = P.section_h(mode, x, y, frame, projection=proj)
         if h is None:
             return None
         return (h, z * stretch)
@@ -707,18 +714,9 @@ def fill_section_layer(layer, records, mode, z_stretch=1.0, profile=None,
             proj = []
             for pt in chain:
                 if profile:
-                    x, y, z = float(pt[0]), float(pt[1]), float(pt[2])
-                    frame = profile.get('frame')
-                    uv = P.to_uv(x, y, frame) if frame is not None else None
-                    if uv is None:
+                    mapped = _project_vertex(pt, mode, stretch, profile)
+                    if mapped is None:
                         continue
-                    if mode == 'long':
-                        h = P.long_h_from_uv(uv[0], frame)
-                    else:
-                        h = P.trans_h_from_xy(x, y, frame)
-                    if h is None:
-                        continue
-                    mapped = (h, z * stretch)
                 else:
                     mapped = _project_vertex(pt, mode, stretch, None)
                 if mapped is not None:

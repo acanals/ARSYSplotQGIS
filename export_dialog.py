@@ -20,6 +20,8 @@ from qgis.PyQt.QtWidgets import (
     QWidget,
 )
 
+from .i18n_ui import t
+
 SCREEN_DPI = 96.0
 
 # ISO paper sizes in millimetres (portrait).
@@ -257,14 +259,15 @@ class ExportImageDialog(QDialog):
     def __init__(self, parent=None, title='', subtitle='', bg=None,
                  label_size_pt=None, density_on=False,
                  data_w_m=None, data_h_m=None, theme=None,
-                 reserve_legend=False, for_3d=False):
+                 reserve_legend=False, for_3d=False, axis_grid_on=False):
         super().__init__(parent)
         win_name = (title or '').strip()
         self.setWindowTitle(
-            ('Export · %s' % win_name) if win_name else 'Export plot'
+            t("title.export_named", name=win_name) if win_name else t("title.export_plot")
         )
         self._density_on = bool(density_on)
         self._for_3d = bool(for_3d)
+        self._axis_grid_on = bool(axis_grid_on) and not self._for_3d
         self._reserve_legend = bool(reserve_legend)
         self._data_w_m = float(data_w_m) if data_w_m else 0.0
         self._data_h_m = float(data_h_m) if data_h_m else 0.0
@@ -279,8 +282,8 @@ class ExportImageDialog(QDialog):
 
         # Format
         fmt_row = QHBoxLayout()
-        self.rad_png = QRadioButton('PNG')
-        self.rad_svg = QRadioButton('SVG')
+        self.rad_png = QRadioButton(t("ui.png"))
+        self.rad_svg = QRadioButton(t("ui.svg"))
         self.rad_png.setChecked(True)
         fmt_grp = QButtonGroup(self)
         fmt_grp.addButton(self.rad_png)
@@ -288,7 +291,7 @@ class ExportImageDialog(QDialog):
         fmt_row.addWidget(self.rad_png)
         fmt_row.addWidget(self.rad_svg)
         fmt_row.addStretch(1)
-        form.addRow('Format', fmt_row)
+        form.addRow(t("ui.format"), fmt_row)
 
         # Paper + orientation
         self.cmb_paper = QComboBox()
@@ -296,8 +299,8 @@ class ExportImageDialog(QDialog):
             self.cmb_paper.addItem(pid, pid)
         self.cmb_paper.setCurrentIndex(1)
         orient_row = QHBoxLayout()
-        self.rad_portrait = QRadioButton('Portrait')
-        self.rad_landscape = QRadioButton('Landscape')
+        self.rad_portrait = QRadioButton(t("ui.portrait"))
+        self.rad_landscape = QRadioButton(t("ui.landscape"))
         self.rad_landscape.setChecked(True)
         orient_grp = QButtonGroup(self)
         orient_grp.addButton(self.rad_portrait)
@@ -316,12 +319,12 @@ class ExportImageDialog(QDialog):
         paper_wrap.addWidget(self.lbl_paper_info)
         paper_w = QWidget()
         paper_w.setLayout(paper_wrap)
-        form.addRow('Paper', paper_w)
+        form.addRow(t("ui.paper"), paper_w)
 
         # Scale (map 1∶N — not used for perspective 3D)
         muted = self._theme.get('disabled', '#888888')
-        self.rad_scale_auto = QRadioButton('Automatic (fit paper)')
-        self.rad_scale_custom = QRadioButton('Custom 1∶N')
+        self.rad_scale_auto = QRadioButton(t("ui.scale_auto"))
+        self.rad_scale_custom = QRadioButton(t("ui.scale_custom"))
         self.rad_scale_auto.setChecked(True)
         self.spn_scale_n = QSpinBox()
         self.spn_scale_n.setRange(1, 100000)
@@ -346,7 +349,7 @@ class ExportImageDialog(QDialog):
             scale_row.addStretch(1)
             scale_col.addLayout(scale_row)
             n_row = QHBoxLayout()
-            n_row.addWidget(QLabel('N ='))
+            n_row.addWidget(QLabel(t("ui.scale_n")))
             n_row.addWidget(self.spn_scale_n)
             n_row.addStretch(1)
             scale_col.addLayout(n_row)
@@ -354,22 +357,17 @@ class ExportImageDialog(QDialog):
             scale_w = QWidget()
             scale_w.setLayout(scale_col)
             scale_w.setMinimumHeight(96)
-            form.addRow('Scale', scale_w)
+            form.addRow(t("ui.scale"), scale_w)
 
         # Title / subtitle / background
         self.ed_title = QLineEdit(title or '')
         self.ed_sub = QLineEdit(subtitle or '')
         self.chk_bg = QCheckBox(
-            'Colour inside frame' if self._for_3d else 'Colour inside axes'
+            t("ui.colour_inside_frame") if self._for_3d else t("ui.colour_inside_axes")
         )
         self.chk_bg.setChecked(False)
         self.chk_bg.setToolTip(
-            'Off (default): white plot area. On: fill colour only inside the '
-            + (
-                '3D frame. The paper sheet is always white.'
-                if self._for_3d else
-                'axes frame. The paper sheet is always white.'
-            )
+            t("export.tip_bg_3d") if self._for_3d else t("export.tip_bg_2d")
         )
         self.btn_bg = QPushButton()
         self.btn_bg.setFixedSize(72, 24)
@@ -381,7 +379,7 @@ class ExportImageDialog(QDialog):
         bg_row.addWidget(self.chk_bg)
         bg_row.addWidget(self.btn_bg)
         bg_row.addStretch(1)
-        bg_hint = QLabel('Paper sheet stays white.')
+        bg_hint = QLabel(t("ui.paper_stays_white"))
         bg_hint.setStyleSheet('color:%s;' % muted0)
         bg_wrap = QVBoxLayout()
         bg_wrap.setContentsMargins(0, 0, 0, 0)
@@ -392,22 +390,25 @@ class ExportImageDialog(QDialog):
         bg_w.setLayout(bg_wrap)
         self.chk_bg.toggled.connect(self._sync_bg_fields)
 
-        self.chk_legend = QCheckBox('Include legend')
+        self.chk_legend = QCheckBox(t("ui.include_legend"))
         self.chk_legend.setChecked(True)
         self.chk_legend.setToolTip(
-            'Group legend beside or under the drawing (auto placement).'
-            + (
-                ''
-                if self._for_3d else
-                ' Density colour bar is separate and stays when density is on.'
-            )
+            t("export.tip_legend_3d") if self._for_3d else t("export.tip_legend_2d")
         )
         self.chk_legend.toggled.connect(self._sync_scale_hint)
 
-        form.addRow('Title', self.ed_title)
-        form.addRow('Subtitle', self.ed_sub)
-        form.addRow('Legend', self.chk_legend)
-        form.addRow('Plot background', bg_w)
+        form.addRow(t("ui.title_field"), self.ed_title)
+        form.addRow(t("ui.subtitle"), self.ed_sub)
+        form.addRow(t("ui.legend"), self.chk_legend)
+        form.addRow(t("ui.plot_background"), bg_w)
+
+        self.chk_grid_down = QCheckBox(t("ui.grid_down"))
+        self.chk_grid_down.setChecked(False)
+        self.chk_grid_down.setToolTip(t("export.tip_grid_down"))
+        if self._axis_grid_on:
+            form.addRow(t("ui.axis_grid_row"), self.chk_grid_down)
+        else:
+            self.chk_grid_down.hide()
 
         try:
             pt0 = int(label_size_pt) if label_size_pt is not None else DEFAULT_LEVEL_LABEL_PT
@@ -418,47 +419,29 @@ class ExportImageDialog(QDialog):
         self.spn_label_pt.setSingleStep(1)
         self.spn_label_pt.setValue(max(6, min(36, pt0)))
         self.spn_label_pt.setSuffix(' pt')
-        self.spn_label_pt.setToolTip(
-            'Size of isoline level labels on the figure (typographic points).'
-        )
+        self.spn_label_pt.setToolTip(t("export.tip_level_labels"))
         if self._density_on:
-            form.addRow('Level labels', self.spn_label_pt)
+            form.addRow(t("ui.level_labels"), self.spn_label_pt)
         else:
             self.spn_label_pt.hide()
 
         self.cmb_dpi = QComboBox()
-        for dpi, label in (
-            (96, '96 dpi · screen'),
-            (150, '150 dpi · draft print'),
-            (300, '300 dpi · print'),
-            (600, '600 dpi · high'),
+        for dpi, key in (
+            (96, "ui.dpi_96"),
+            (150, "ui.dpi_150"),
+            (300, "ui.dpi_300"),
+            (600, "ui.dpi_600"),
         ):
-            self.cmb_dpi.addItem(label, dpi)
+            self.cmb_dpi.addItem(t(key), dpi)
         self.cmb_dpi.setCurrentIndex(2)
-        form.addRow('Resolution', self.cmb_dpi)
+        form.addRow(t("ui.resolution"), self.cmb_dpi)
 
         if self._for_3d:
-            hint = QLabel(
-                'Paper figure with a framed 3D view (perspective — not a map 1∶N). '
-                'PNG uses the chosen dpi; SVG keeps the frame and legend as vectors. '
-                'Optional group legend sits beside or under the frame.'
-            )
+            hint = QLabel(t("export.hint_3d"))
         elif self._density_on:
-            hint = QLabel(
-                'True-scale paper figure (data frame). '
-                'PNG uses the chosen dpi; SVG is vector (dpi still drives density sampling). '
-                'Scale auto picks a nice 1∶N; custom sets N. '
-                'The scale bar prefers 50 cm; adapts if that would be '
-                'too small or large on paper.'
-            )
+            hint = QLabel(t("export.hint_density"))
         else:
-            hint = QLabel(
-                'True-scale paper figure (data frame). '
-                'PNG uses the chosen dpi; SVG is vector. '
-                'Scale auto picks a nice 1∶N; custom sets N. '
-                'The scale bar prefers 50 cm; adapts if that would be '
-                'too small or large on paper.'
-            )
+            hint = QLabel(t("export.hint_plain"))
         hint.setWordWrap(True)
         hint.setStyleSheet('color:%s;' % muted0)
 
@@ -507,7 +490,7 @@ class ExportImageDialog(QDialog):
         self._sync_bg_btn()
 
     def _pick_bg(self):
-        color = QColorDialog.getColor(self._bg, self, 'Plot background colour')
+        color = QColorDialog.getColor(self._bg, self, t("title.plot_bg_colour"))
         if color.isValid():
             self._bg = QColor(color)
             self._sync_bg_btn()
@@ -516,11 +499,7 @@ class ExportImageDialog(QDialog):
         # SVG is vector; dpi still useful for density raster sampling.
         svg = self.rad_svg.isChecked()
         self.cmb_dpi.setEnabled(True)
-        tip = (
-            'PNG: output pixel density. SVG: density heatmap sampling only.'
-            if svg else
-            'PNG pixel density (print resolution).'
-        )
+        tip = t("export.tip_dpi_svg") if svg else t("export.tip_dpi_png")
         self.cmb_dpi.setToolTip(tip)
 
     def _sync_scale_fields(self, *_args):
@@ -531,7 +510,7 @@ class ExportImageDialog(QDialog):
         fmt = self.cmb_paper.currentData() or 'A4'
         orient = 'landscape' if self.rad_landscape.isChecked() else 'portrait'
         w, h = paper_size_mm(fmt, orient)
-        self.lbl_paper_info.setText('%.0f × %.0f mm' % (w, h))
+        self.lbl_paper_info.setText(t("ui.paper_mm", w=w, h=h))
         self._sync_scale_hint()
 
     def _avail_plot_mm(self):
@@ -562,16 +541,15 @@ class ExportImageDialog(QDialog):
             drawn_w = self._data_w_m * 1000.0 / float(n)
             drawn_h = self._data_h_m * 1000.0 / float(n)
             fits = drawn_w <= avail_w + 1e-6 and drawn_h <= avail_h + 1e-6
-            note = (
-                'Fit paper ≈ 1∶%d · your selection 1∶%d'
-                ' (frame ≈ %.0f × %.0f mm)'
-                % (auto_n, n, drawn_w, drawn_h)
+            note = t(
+                "ui.scale_hint_custom",
+                auto=auto_n, n=n, dw=drawn_w, dh=drawn_h,
             )
             if not fits:
-                note += ' — larger than plot area'
+                note += t("ui.scale_hint_overflow")
             self.lbl_scale_hint.setText(note)
         else:
-            self.lbl_scale_hint.setText('→ 1∶%d' % auto_n)
+            self.lbl_scale_hint.setText(t("ui.scale_hint_auto", n=auto_n))
 
     def values(self):
         dpi = self.cmb_dpi.currentData()
@@ -595,6 +573,10 @@ class ExportImageDialog(QDialog):
             'use_background': bool(self.chk_bg.isChecked()),
             'bg': QColor(self._bg),
             'dpi': dpi,
+            # Default False = grid over drawing (matches screen Axis grid).
+            'grid_down': bool(
+                self._axis_grid_on and self.chk_grid_down.isChecked()
+            ),
         }
         if self._density_on:
             out['label_size_pt'] = int(self.spn_label_pt.value())

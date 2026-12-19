@@ -7,12 +7,12 @@ from qgis.PyQt.QtGui import QIcon
 from qgis.PyQt.QtWidgets import QAction
 
 from .dock import ARSYSDock
+from .i18n_ui import load as load_ui_strings
+from .i18n_ui import t
 
 PLUGIN_DIR = os.path.dirname(__file__)
 ICONS_DIR = os.path.join(PLUGIN_DIR, 'icons')
 MENU_NAME = 'ARSYSplotQGIS'
-# Plain text: QGIS toolbar/menu tips often blank out rich HTML from html_tooltip.
-TOOLBAR_TIP = '<b>ARSYSplot</b>: plans and profiles'
 
 
 class ARSYSplotQGISPlugin:
@@ -23,22 +23,21 @@ class ARSYSplotQGISPlugin:
         self.dock = None
 
     def initGui(self):
+        with suppress(Exception):
+            load_ui_strings('en')
         icon = QIcon(os.path.join(ICONS_DIR, 'ArcheIcon.png'))
-        self.action = QAction(icon, 'ARSYSplotQGIS', self.iface.mainWindow())
-        self.action.setToolTip(TOOLBAR_TIP)
-        self.action.setStatusTip(TOOLBAR_TIP)
-        self.action.setWhatsThis(
-            'Plan, longitudinal and transversal views of excavation XYZ points, '
-            'with group filters, kernel density and a 3D scatter. '
-            'Opens its own window (not the QGIS map).'
-        )
+        tip = t('plugin.toolbar_tip')
+        self.action = QAction(icon, t('title.plugin'), self.iface.mainWindow())
+        self.action.setToolTip(tip)
+        self.action.setStatusTip(tip)
+        self.action.setWhatsThis(t('plugin.whats_this'))
         self.action.triggered.connect(self.run)
         self.iface.addToolBarIcon(self.action)
         self.iface.addPluginToMenu(MENU_NAME, self.action)
         self.iface.addPluginToVectorMenu(MENU_NAME, self.action)
-        self.help_action = QAction(icon, 'ARSYSplotQGIS', self.iface.mainWindow())
-        self.help_action.setToolTip(TOOLBAR_TIP)
-        self.help_action.setStatusTip(TOOLBAR_TIP)
+        self.help_action = QAction(icon, t('title.plugin'), self.iface.mainWindow())
+        self.help_action.setToolTip(tip)
+        self.help_action.setStatusTip(tip)
         self.help_action.triggered.connect(self.show_help)
         try:
             self.iface.pluginHelpMenu().addAction(self.help_action)

@@ -7,6 +7,7 @@ no extra pip packages.
 
 import csv
 import os
+from contextlib import suppress
 
 from qgis.core import (
     QgsFeature,
@@ -16,7 +17,7 @@ from qgis.core import (
     QgsPoint,
     QgsVectorLayer,
 )
-from qgis.PyQt.QtCore import QMetaType, QVariant
+from qgis.PyQt.QtCore import QMetaType, Qt, QVariant
 from qgis.PyQt.QtWidgets import (
     QComboBox,
     QDialog,
@@ -25,14 +26,15 @@ from qgis.PyQt.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QLabel,
-    QMessageBox,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
 from . import arche10_fields as A10
+from . import notify as MSG
 from .crs_util import site_crs
+from .i18n_ui import t, t_parts
 from .layers import EMPTY_LABEL, html_tooltip
 
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -83,7 +85,7 @@ def sniff_csv(path):
             encoding = enc
             break
     if raw is None:
-        raise ValueError("Cannot read file encoding")
+        raise ValueError(t("import.encoding"))
     sample = raw[:4096]
     try:
         dialect = csv.Sniffer().sniff(sample, delimiters=";,|\t")
@@ -94,7 +96,7 @@ def sniff_csv(path):
             delimiter = ","
     lines = raw.splitlines()
     if not lines:
-        raise ValueError("Empty file")
+        raise ValueError(t("import.empty_file"))
     reader = csv.reader(lines, delimiter=delimiter)
     rows = list(reader)
     headers = [str(h).strip() or "col%d" % i for i, h in enumerate(rows[0])]
@@ -133,7 +135,7 @@ def list_spreadsheet_sheets(path):
             "GDAL/OGR Python bindings are missing (expected with QGIS)."
         ) from exc
     if not os.path.isfile(path):
-        raise ValueError("File not found: %s" % path)
+        raise ValueError(t("import.file_not_found", path=path))
     ext = os.path.splitext(path)[1].lower()
     need = {".xlsx": "XLSX", ".ods": "ODS", ".xls": "XLS"}.get(ext)
     if need and ogr.GetDriverByName(need) is None:
@@ -145,7 +147,7 @@ def list_spreadsheet_sheets(path):
         gdal.SetConfigOption(key, "FORCE")
     ds = ogr.Open(path, 0)
     if ds is None:
-        raise ValueError("OGR could not open spreadsheet: %s" % path)
+        raise ValueError(t("import.ogr_open", path=path))
     try:
         names = []
         for i in range(ds.GetLayerCount()):
@@ -153,7 +155,7 @@ def list_spreadsheet_sheets(path):
             if lyr is not None:
                 names.append(lyr.GetName())
         if not names:
-            raise ValueError("Spreadsheet has no sheets")
+            raise ValueError(t("import.no_sheets"))
         return names
     finally:
         ds = None
@@ -171,7 +173,7 @@ def sniff_spreadsheet(path, sheet=None):
         gdal.SetConfigOption(key, "FORCE")
     ds = ogr.Open(path, 0)
     if ds is None:
-        raise ValueError("OGR could not open spreadsheet: %s" % path)
+        raise ValueError(t("import.ogr_open", path=path))
     try:
         layer = None
         if sheet:
@@ -179,7 +181,7 @@ def sniff_spreadsheet(path, sheet=None):
         if layer is None:
             layer = ds.GetLayer(0)
         if layer is None:
-            raise ValueError("No sheet found in spreadsheet")
+            raise ValueError(t("import.no_sheet_found"))
         sheet_name = layer.GetName()
         defn = layer.GetLayerDefn()
         headers = []
@@ -187,7 +189,7 @@ def sniff_spreadsheet(path, sheet=None):
             name = defn.GetFieldDefn(i).GetNameRef()
             headers.append(str(name).strip() or "col%d" % i)
         if not headers:
-            raise ValueError('Sheet "%s" has no columns' % sheet_name)
+            raise ValueError(t("import.sheet_no_columns", sheet=sheet_name))
         data = []
         layer.ResetReading()
         feat = layer.GetNextFeature()
@@ -376,12 +378,17 @@ def build_pointz_from_table(
     pendent_field="",
     source_path="",
     layer_name="",
+    lean=None,
     **_legacy,
 ):
     """Build PointZ memory layer from in-memory header + row strings.
 
     No synthetic ``group`` column: classification uses real attributes
     (prefer ``material`` after load). ``**_legacy`` absorbs old ``group_field``.
+
+    Returns ``(layer, skipped, cloud)``. When ``lean`` is True (or auto and
+    row count ≥ cloud threshold), features are **not** materialised — only a
+    field shell + ``PointCloudStore`` arrays (cloud mode).
     """
     has_p1 = x_field in headers and y_field in headers
     has_p2 = p2x_field in headers and p2y_field in headers and p2z_field in headers
@@ -402,7 +409,7 @@ def build_pointz_from_table(
         uri = "PointZ?crs=WKT:%s" % crs.toWkt().replace(" ", "%20")
         layer = QgsVectorLayer(uri, name, "memory")
     if not layer.isValid():
-        raise ValueError("Could not create PointZ memory layer")
+        raise ValueError(t("import.no_memory_layer"))
 
     samples = {h: [] for h in headers}
     for row in data[:120]:
@@ -494,7 +501,37 @@ def build_pointz_from_table(
     i_pendent = _col_index(headers, pendent_src) if pendent_src else None
     i_material = _col_index(headers, material_src) if material_src else None
 
+    from . import point_cloud as PC
+
+    if lean is None:
+        lean = PC.wants_lean_load(len(data))
+
     feats = []
+    xs, ys, zs, glabs = [], [], [], []
+    p2xs, p2ys, p2zs, p3xs, p3ys, p3zs = [], [], [], [], [], []
+    lean_has_axis = False
+    # Size mm columns (canonical llarg/ample/gruix) for lean store.
+    size_header = {}
+    for h in headers:
+        canon = A10.canonicalize(h)
+        if canon in ("llarg", "ample", "gruix") and canon not in size_header:
+            size_header[canon] = h
+    size_bufs = {k: [] for k in ("llarg", "ample", "gruix")} if len(size_header) == 3 else None
+    g_orients, g_pends = [], []
+    # Lean Find index: every operative attribute (same keys as full layer extras).
+    # Do not subset to FIND_INDEX_FIELDS — Find table shows all loaded fields.
+    find_header_map = {}
+    for src, key, _kind in extra:
+        if key not in find_header_map:
+            find_header_map[key] = src
+    lower_headers = {str(h).lower(): h for h in headers}
+    for key in PC.FIND_INDEX_FIELDS:
+        if key in find_header_map:
+            continue
+        hit = lower_headers.get(str(key).lower())
+        if hit is not None:
+            find_header_map[key] = hit
+    find_bufs = {k: [] for k in find_header_map}
     skipped = 0
     for row in data:
 
@@ -524,6 +561,56 @@ def build_pointz_from_table(
             x3 = y3 = z3 = None
         else:
             x3, y3, z3 = p3
+        # Material / group label (lean + full).
+        if has_material_extra:
+            raw_m = ""
+            for src, key, _kind in extra:
+                if key == "material":
+                    raw_m = cell(headers.index(src))
+                    break
+            text = str(raw_m).strip() if raw_m is not None else ""
+            g_lab = text if text else EMPTY_LABEL
+        else:
+            raw_m = cell(i_material) if i_material is not None else ""
+            text = str(raw_m).strip() if raw_m is not None else ""
+            g_lab = text if text else EMPTY_LABEL
+
+        if lean:
+            xs.append(x1)
+            ys.append(y1)
+            zs.append(z1)
+            glabs.append(g_lab)
+            # P2/P3 (NaN when missing) so Vectors/Size work without features.
+            if p2 is not None and p3 is not None:
+                lean_has_axis = True
+                p2xs.append(float(x2)); p2ys.append(float(y2)); p2zs.append(float(z2))
+                p3xs.append(float(x3)); p3ys.append(float(y3)); p3zs.append(float(z3))
+            else:
+                nan = float("nan")
+                p2xs.append(nan); p2ys.append(nan); p2zs.append(nan)
+                p3xs.append(nan); p3ys.append(nan); p3zs.append(nan)
+            if size_bufs is not None:
+                for key in ("llarg", "ample", "gruix"):
+                    hdr = size_header.get(key)
+                    raw = cell(_col_index(headers, hdr)) if hdr else ""
+                    val = _to_float(raw)
+                    size_bufs[key].append(
+                        float(val) if val is not None else float("nan")
+                    )
+            file_o = _to_float(cell(i_orient)) if i_orient is not None else None
+            file_p = _to_float(cell(i_pendent)) if i_pendent is not None else None
+            g_orients.append(float(file_o) if file_o is not None else float("nan"))
+            g_pends.append(float(file_p) if file_p is not None else float("nan"))
+            for key, hdr in find_header_map.items():
+                if key == "material":
+                    find_bufs[key].append(g_lab)
+                else:
+                    raw = cell(_col_index(headers, hdr))
+                    find_bufs[key].append(
+                        str(raw).strip() if raw is not None else ""
+                    )
+            continue
+
         file_o = _to_float(cell(i_orient)) if i_orient is not None else None
         file_p = _to_float(cell(i_pendent)) if i_pendent is not None else None
         derived = None
@@ -560,20 +647,58 @@ def build_pointz_from_table(
             else:
                 attrs.append(str(raw) if raw is not None else "")
         if not has_material_extra:
-            raw_m = cell(i_material) if i_material is not None else ""
-            text = str(raw_m).strip() if raw_m is not None else ""
-            attrs.append(text if text else EMPTY_LABEL)
+            attrs.append(g_lab)
         feat.setAttributes(attrs)
         feats.append(feat)
 
+    cloud = None
+    if lean:
+        if not xs:
+            raise ValueError(
+                "No plottable rows (need P1 X/Y, or both P2 and P3 X/Y/Z)"
+            )
+        if "material" not in find_bufs:
+            find_bufs["material"] = list(glabs)
+        cloud = PC.PointCloudStore.from_arrays(
+            xs,
+            ys,
+            zs,
+            group_labels=glabs,
+            find_cols=find_bufs,
+            p2=(p2xs, p2ys, p2zs) if lean_has_axis else None,
+            p3=(p3xs, p3ys, p3zs) if lean_has_axis else None,
+            size_mm=size_bufs,
+            g_orient=g_orients,
+            g_pend=g_pends,
+        )
+        ext = cloud.extent()
+        if ext:
+            from qgis.core import QgsRectangle
+
+            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                layer.setExtent(
+                    QgsRectangle(
+                        float(ext["x"][0]),
+                        float(ext["y"][0]),
+                        float(ext["x"][1]),
+                        float(ext["y"][1]),
+                    )
+                )
+        layer.setCustomProperty("arsysplotqgis", "source")
+        layer.setCustomProperty("arsysplotqgis_lean", "1")
+        if source_path:
+            layer.setCustomProperty("arsysplotqgis_file", source_path)
+        layer.updateExtents()
+        return layer, skipped, cloud
+
     if not feats:
-        raise ValueError("No plottable rows (need P1 X/Y, or both P2 and P3 X/Y/Z)")
+        raise ValueError(t("import.no_plottable_rows"))
     prov.addFeatures(feats)
     layer.updateExtents()
     layer.setCustomProperty("arsysplotqgis", "source")
     if source_path:
         layer.setCustomProperty("arsysplotqgis_file", source_path)
-    return layer, skipped
+    return layer, skipped, None
 
 
 def build_pointz_layer(
@@ -592,10 +717,12 @@ def build_pointz_layer(
     orient_field="",
     pendent_field="",
     sheet="",
+    lean=None,
 ):
-    """CSV or spreadsheet path → PointZ memory layer.
+    """CSV or spreadsheet path → PointZ memory layer (+ optional cloud).
 
     ``group_field`` is ignored (kept for call-site compatibility).
+    Returns ``(layer, skipped, cloud)`` — ``cloud`` set when lean/cloud mode.
     """
     del group_field  # no synthetic group column
     if is_spreadsheet_path(path):
@@ -624,6 +751,7 @@ def build_pointz_layer(
         pendent_field=pendent_field,
         source_path=path,
         layer_name=name,
+        lean=lean,
     )
 
 
@@ -636,7 +764,7 @@ class ImportCsvDialog(QDialog):
 
     def __init__(self, parent=None, start_path=""):
         super().__init__(parent)
-        self.setWindowTitle("Import XYZ data")
+        self.setWindowTitle(t("title.import_xyz"))
         self.path = start_path or ""
         self.headers = []
         self._rows = []
@@ -644,27 +772,20 @@ class ImportCsvDialog(QDialog):
         self._data_ok = False
         self._kind = self.KIND_CSV
 
-        steps = QLabel(
-            "<b>1.</b> Choose the file type &nbsp;→&nbsp; "
-            "<b>2.</b> Open the file &nbsp;→&nbsp; "
-            "<b>3.</b> (Spreadsheets) pick the sheet &nbsp;→&nbsp; "
-            "<b>4.</b> Map P1 / P2 / P3 and angles &nbsp;→&nbsp; OK"
-        )
+        steps = QLabel(t("import.steps"))
         steps.setWordWrap(True)
 
         self.cmb_kind = QComboBox()
-        self.cmb_kind.addItem("CSV / text table (.csv .txt .tsv)", self.KIND_CSV)
-        self.cmb_kind.addItem(
-            "Spreadsheet — Excel / LibreOffice (.xlsx .ods .xls)", self.KIND_SHEET
-        )
+        self.cmb_kind.addItem(t("import.kind_csv"), self.KIND_CSV)
+        self.cmb_kind.addItem(t("import.kind_sheet"), self.KIND_SHEET)
         self.cmb_kind.currentIndexChanged.connect(self._on_kind_changed)
         self.lbl_kind_hint = QLabel("")
         self.lbl_kind_hint.setWordWrap(True)
         self.lbl_kind_hint.setStyleSheet("color:#888;")
 
-        self.lbl_file = QLabel("No file selected")
+        self.lbl_file = QLabel(t("import.no_file"))
         self.lbl_file.setStyleSheet("font-weight:600;")
-        self.btn_browse = QPushButton("Choose CSV file…")
+        self.btn_browse = QPushButton(t("import.choose_csv"))
         self.btn_browse.clicked.connect(self._choose)
         file_wrap = QWidget()
         file_row = QHBoxLayout(file_wrap)
@@ -672,7 +793,7 @@ class ImportCsvDialog(QDialog):
         file_row.addWidget(self.lbl_file, 1)
         file_row.addWidget(self.btn_browse)
 
-        self.lbl_sheet = QLabel("Sheet")
+        self.lbl_sheet = QLabel(t("ui.sheet"))
         self.cmb_sheet = QComboBox()
         self.cmb_sheet.setEnabled(False)
         self.cmb_sheet.currentIndexChanged.connect(self._on_sheet_changed)
@@ -688,36 +809,25 @@ class ImportCsvDialog(QDialog):
         self.cmb_orient = QComboBox()
         self.cmb_pendent = QComboBox()
 
-        hint = QLabel(
-            "Arche10 mapping: dropdowns list the file headers; known fields show "
-            "an English gloss in parentheses (e.g. jaciment (site)). "
-            "Operative columns (material, nivell, quadre, …) are recovered "
-            "automatically by synonym — there is no separate Group column. "
-            "After load, Group → Field defaults to material (empty → (empty)). "
-            "Arbitrary names (e.g. Patufet → G_orientacio) must be mapped here.\n\n"
-            "Column layouts (per row):\n"
-            "1. P1 only — point only; no vector. X/Y required; missing Z defaults to 0\n"
-            "2. P1 + P2 (no P3) — vector P1→P2; converted to midpoint (point) + P2→P3 "
-            "(X/Y/Z required for both P1 and P2)\n"
-            "3. P1 + P2 + P3 — standard layout (point = P1; vector = P2→P3; X/Y/Z required for all)"
-        )
+        hint = QLabel(t("import.mapping_help"))
+
         hint.setWordWrap(True)
         hint.setStyleSheet("color:#888;")
 
         form = QFormLayout()
-        form.addRow("File type", self.cmb_kind)
+        form.addRow(t("ui.file_type"), self.cmb_kind)
         form.addRow("", self.lbl_kind_hint)
-        form.addRow("File", file_wrap)
+        form.addRow(t("ui.file"), file_wrap)
         form.addRow(self.lbl_sheet, self.cmb_sheet)
-        form.addRow("P1 X", self.cmb_x)
-        form.addRow("P1 Y", self.cmb_y)
-        form.addRow("P1 Z", self.cmb_z)
-        form.addRow("P2 X", self.cmb_p2x)
-        form.addRow("P2 Y", self.cmb_p2y)
-        form.addRow("P2 Z", self.cmb_p2z)
-        form.addRow("P3 X", self.cmb_p3x)
-        form.addRow("P3 Y", self.cmb_p3y)
-        form.addRow("P3 Z", self.cmb_p3z)
+        form.addRow(t("import.p1x"), self.cmb_x)
+        form.addRow(t("import.p1y"), self.cmb_y)
+        form.addRow(t("import.p1z"), self.cmb_z)
+        form.addRow(t("import.p2x"), self.cmb_p2x)
+        form.addRow(t("import.p2y"), self.cmb_p2y)
+        form.addRow(t("import.p2z"), self.cmb_p2z)
+        form.addRow(t("import.p3x"), self.cmb_p3x)
+        form.addRow(t("import.p3y"), self.cmb_p3y)
+        form.addRow(t("import.p3z"), self.cmb_p3z)
         form.addRow(A10.role_row_label("G_orientacio"), self.cmb_orient)
         form.addRow(A10.role_row_label("G_pendent"), self.cmb_pendent)
 
@@ -725,21 +835,26 @@ class ImportCsvDialog(QDialog):
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
         btn_sample = buttons.addButton(
-            "Sample dataset", QDialogButtonBox.ButtonRole.ActionRole
+            t("ui.sample_dataset"), QDialogButtonBox.ButtonRole.ActionRole
         )
         btn_sample.setToolTip(
-            html_tooltip(
-                "Load bundled **sample.csv** (switches type to CSV).",
-            )
+            html_tooltip(*t_parts("tip.sample_dataset"))
         )
         btn_sample.clicked.connect(self._use_sample)
         buttons.accepted.connect(self._ok)
         buttons.rejected.connect(self.reject)
 
+        self.lbl_msg = QLabel("")
+        self.lbl_msg.setObjectName("arsysImportMsg")
+        self.lbl_msg.setWordWrap(True)
+        self.lbl_msg.setTextFormat(Qt.TextFormat.RichText)
+        self.lbl_msg.hide()
+
         layout = QVBoxLayout(self)
         layout.addWidget(steps)
         layout.addLayout(form)
         layout.addWidget(hint)
+        layout.addWidget(self.lbl_msg)
         layout.addWidget(buttons)
         self.buttons = buttons
         self._on_kind_changed()
@@ -754,35 +869,24 @@ class ImportCsvDialog(QDialog):
     def _on_kind_changed(self, _index=None):
         self._kind = self.cmb_kind.currentData() or self.KIND_CSV
         if self._kind == self.KIND_SHEET:
-            self.btn_browse.setText("Choose spreadsheet…")
-            self.lbl_kind_hint.setText(
-                "Excel (.xlsx / .xls) or LibreOffice (.ods). "
-                "After opening, select which sheet contains the XYZ columns."
-            )
+            self.btn_browse.setText(t("import.choose_sheet"))
+            self.lbl_kind_hint.setText(t("import.hint_sheet"))
             self.lbl_sheet.setEnabled(True)
             # Sheet combo stays disabled until a file is loaded.
         else:
-            self.btn_browse.setText("Choose CSV file…")
-            self.lbl_kind_hint.setText(
-                "Plain text table with a header row. "
-                "Delimiter (comma / semicolon / tab / pipe) is detected automatically."
-            )
+            self.btn_browse.setText(t("import.choose_csv"))
+            self.lbl_kind_hint.setText(t("import.hint_csv"))
             self.cmb_sheet.blockSignals(True)
             self.cmb_sheet.clear()
-            self.cmb_sheet.addItem("(not used for CSV)", "")
+            self.cmb_sheet.addItem(t("ui.not_used_csv"), "")
             self.cmb_sheet.setEnabled(False)
             self.cmb_sheet.blockSignals(False)
             self.lbl_sheet.setEnabled(False)
 
     def _file_dialog_filter(self):
         if self._kind == self.KIND_SHEET:
-            return (
-                "Spreadsheets (*.xlsx *.ods *.xls);;"
-                "Excel (*.xlsx *.xls);;"
-                "OpenDocument (*.ods);;"
-                "All files (*)"
-            )
-        return "CSV / text (*.csv *.txt *.tsv);;All files (*)"
+            return t("import.filter_sheet")
+        return t("import.filter_csv")
 
     def _start_dir(self):
         if self.path:
@@ -793,9 +897,9 @@ class ImportCsvDialog(QDialog):
 
     def _choose(self):
         title = (
-            "Spreadsheet (Excel / ODS)"
+            t("title.file_sheet")
             if self._kind == self.KIND_SHEET
-            else "CSV / text table"
+            else t("title.file_csv")
         )
         path, _flt = QFileDialog.getOpenFileName(
             self, title, self._start_dir(), self._file_dialog_filter()
@@ -819,11 +923,27 @@ class ImportCsvDialog(QDialog):
                 self._on_kind_changed()
         self._load(path)
 
+    def _notify(self, text, level="warning", title=None):
+        """Show on Resources (dock) and mirror inside this modal dialog."""
+        if title is None:
+            title = t("title.import")
+        MSG.plugin_notify(self, text, level=level, title=title)
+        lab = getattr(self, "lbl_msg", None)
+        if lab is None:
+            return
+        st = MSG.style_for_level(level)
+        lab.setStyleSheet(
+            f"QLabel#arsysImportMsg {{"
+            f" background-color:{st['bg']}; color:{st['ink']};"
+            f" border:1px solid {st['border']}; border-radius:3px;"
+            f" padding:6px 8px; }}"
+        )
+        lab.setText(MSG.format_notice_html(text, level=level, title=title))
+        lab.show()
+
     def _use_sample(self):
         if not os.path.isfile(SAMPLE_CSV):
-            QMessageBox.warning(
-                self, "Import", "sample.csv was not found in the plugin data/ folder."
-            )
+            self._notify(t("import.sample_missing"), level="error")
             return
         idx = self.cmb_kind.findData(self.KIND_CSV)
         if idx >= 0:
@@ -849,14 +969,14 @@ class ImportCsvDialog(QDialog):
             else:
                 self.cmb_sheet.blockSignals(True)
                 self.cmb_sheet.clear()
-                self.cmb_sheet.addItem("(CSV)", "")
+                self.cmb_sheet.addItem(t("ui.csv_paren"), "")
                 self.cmb_sheet.setEnabled(False)
                 self.cmb_sheet.blockSignals(False)
                 _enc, _d, headers, data = sniff_csv(path)
                 self._sheet = ""
                 self._apply_headers(path, headers, data, None)
         except (AttributeError, RuntimeError, TypeError, ValueError, OSError) as exc:
-            QMessageBox.warning(self, "Import", str(exc))
+            self._notify(str(exc), level="error")
             return
 
     def _on_sheet_changed(self, _index):
@@ -869,7 +989,7 @@ class ImportCsvDialog(QDialog):
             headers, data, sheet_name = sniff_spreadsheet(self.path, sheet)
             self._apply_headers(self.path, headers, data, sheet_name)
         except (AttributeError, RuntimeError, TypeError, ValueError, OSError) as exc:
-            QMessageBox.warning(self, "Import", str(exc))
+            self._notify(str(exc), level="error")
 
     def _apply_headers(self, path, headers, data, sheet_name):
         self.path = path
@@ -878,7 +998,7 @@ class ImportCsvDialog(QDialog):
         self._sheet = sheet_name or ""
         label = os.path.basename(path)
         if sheet_name:
-            label = "%s · %s" % (label, sheet_name)
+            label = t("import.file_sheet", name=label, sheet=sheet_name)
         self.lbl_file.setText(label)
         self._fill_optional(self.cmb_x, headers, X_HINTS)
         self._fill_optional(self.cmb_y, headers, Y_HINTS)
@@ -896,7 +1016,7 @@ class ImportCsvDialog(QDialog):
     def _fill_optional(self, cmb, headers, hints):
         cmb.blockSignals(True)
         cmb.clear()
-        cmb.addItem("(none)", "")
+        cmb.addItem(t("ui.none_paren"), "")
         for h in headers:
             cmb.addItem(A10.combo_label(h), h)
         found = _guess_optional(headers, hints)
@@ -909,7 +1029,7 @@ class ImportCsvDialog(QDialog):
 
     def _ok(self):
         if not self.path or not self._data_ok:
-            QMessageBox.warning(self, "Import", "Choose a file first.")
+            self._notify(t("import.choose_file"), level="warning")
             return
         has_p1_xy = bool(self.cmb_x.currentData() and self.cmb_y.currentData())
         has_p1_z = bool(self.cmb_z.currentData())
@@ -938,13 +1058,7 @@ class ImportCsvDialog(QDialog):
             or (has_p1_xy and has_p1_z and has_p2)
         )
         if not ok:
-            QMessageBox.warning(
-                self,
-                "Import",
-                "Map P1 X/Y (Z optional when P2/P3 are unused), "
-                "or both P2 and P3 X/Y/Z. "
-                "Rows with vectors also need P1 Z.",
-            )
+            self._notify(t("import.map_columns"), level="warning")
             return
         self.accept()
 

@@ -18,6 +18,7 @@ from qgis.PyQt.QtGui import (
     QImage,
     QMatrix4x4,
     QPainter,
+    QPainterPath,
     QPen,
     QPolygonF,
     QVector3D,
@@ -29,7 +30,6 @@ from qgis.PyQt.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QLabel,
-    QMessageBox,
     QPushButton,
     QScrollArea,
     QSlider,
@@ -38,7 +38,9 @@ from qgis.PyQt.QtWidgets import (
 )
 
 from . import export_dialog as E
+from . import notify as MSG
 from .colors_util import color_for_index, css_hex
+from .i18n_ui import fmt_int, t, t_parts
 from .axes_grid import (
     PAPER_BG,
     PAPER_FAINT,
@@ -375,7 +377,84 @@ def _collect_points(
                     ends, size_vector_top_offset(feat, size_fields),
                 )
             segs.append((ends[0], ends[1], color, g))
-    return xs, ys, zs, cols, groups, lookup, segs, boxes
+    n = len(xs)
+    meta = {
+        "filtered": n,
+        "drawn": n,
+        "lod": False,
+        "cap": n,
+    }
+    return xs, ys, zs, cols, groups, lookup, segs, boxes, meta
+
+
+def _collect_from_store(
+    cloud, mask=None, group_field=None, vector_fixed=False,
+    vector_len_cm=VECTOR_LEN_CM_DEFAULT, size_on=False, size_on_top=False,
+    max_points=None,
+):
+    """Build 3D scatter / shafts / Size boxes from PointCloudStore + mask."""
+    from . import layers as L
+    from . import point_cloud as PC
+    import numpy as np
+
+    xs, ys, zs, cols, groups = [], [], [], [], []
+    segs = []
+    boxes = []
+    empty_meta = {"filtered": 0, "drawn": 0, "lod": False, "cap": 0}
+    if cloud is None or getattr(cloud, "n", 0) < 1:
+        return xs, ys, zs, cols, groups, {}, segs, boxes, empty_meta
+    if mask is None:
+        mask = np.ones(cloud.n, dtype=bool)
+    idxs = np.flatnonzero(mask)
+    filtered_n = int(idxs.size)
+    try:
+        cap = int(max_points) if max_points is not None else int(PC.MAX_DISPLAY_POINTS)
+    except (TypeError, ValueError):
+        cap = int(PC.MAX_DISPLAY_POINTS)
+    if cap < 1:
+        cap = int(PC.MAX_DISPLAY_POINTS)
+    lod = False
+    if idxs.size > cap:
+        idxs = cloud.lod_indices(mask, cap)
+        lod = True
+    # Stable colours by group label order.
+    lookup = {}
+    extra = 0
+    gfield = group_field or "material"
+    for i in idxs:
+        i = int(i)
+        lab = cloud.code_to_label.get(int(cloud.group_codes[i]), "")
+        g = lab if lab else "(empty)"
+        color = lookup.get(g)
+        if color is None:
+            color = color_for_index(extra, 12)
+            lookup[g] = color
+            extra += 1
+        xs.append(float(cloud.x[i]))
+        ys.append(float(cloud.y[i]))
+        zs.append(float(cloud.z[i]))
+        cols.append(color)
+        groups.append(g)
+        if cloud.has_axes():
+            p1, p2, p3 = L._store_pts_at(cloud, i)
+            ends = L.vector_draw_endpoints_pts(
+                p1, p2, p3, fixed=vector_fixed, fixed_cm=vector_len_cm,
+            )
+            if ends is not None:
+                if size_on_top:
+                    ends = L._lift_endpoints(ends, L._store_size_top_offset(cloud, i))
+                segs.append((ends[0], ends[1], color, g))
+        if size_on and cloud.has_size_dims():
+            corners = L.size_box_corners_store(cloud, i)
+            if corners is not None and len(corners) == 8:
+                boxes.append((corners, color, g))
+    meta = {
+        "filtered": filtered_n,
+        "drawn": int(len(xs)),
+        "lod": bool(lod),
+        "cap": int(cap),
+    }
+    return xs, ys, zs, cols, groups, lookup, segs, boxes, meta
 
 
 class CloudWidget(QWidget):
@@ -412,6 +491,13 @@ class CloudWidget(QWidget):
         self._refit_tip = []  # True → Direction arrow at segment end
         self._refit_nodes = []  # QVector3D centres
         self._refit_node_cols = []
+        # Structures overlay (line/curve/area rings); independent of Group.
+        self._struct_a = []
+        self._struct_b = []
+        self._struct_cols = []
+        # Filled structure faces grouped by structure id (atomic depth sort):
+        # [(parts, color, opacity)] with parts = [(outer, holes), …].
+        self._struct_faces = []
         self._draw_points = True
         self._draw_vectors = True
         self._show_axes = True
@@ -492,18 +578,21 @@ class CloudWidget(QWidget):
         self._size_dot_brush = dots
 
     def set_cloud(self, xs, ys, zs, cols, groups, keep_camera=False, segs=None,
-                  refits=None, size_boxes=None):
-        """Load points / vectors / remountings / Size boxes.
+                  refits=None, structures=None, size_boxes=None):
+        """Load points / vectors / remountings / structures / Size boxes.
 
         ``refits``: list of ``{points:[(x,y,z),…], color, direction, nodes}``.
-        Drawn whenever provided (Refits → On); not filtered by Group chips.
+        ``structures``: list of ``{points, color, kind, closed}`` (line/curve/
+        area rings). Drawn whenever provided (Structures → On); not filtered
+        by Group chips.
         ``size_boxes``: list of ``(corners8, color, group)`` in world metres.
         """
         segs = segs or []
         refits = refits or []
+        structures = structures or []
         size_boxes = size_boxes or []
 
-        def _refit_pts(chains):
+        def _chain_pts(chains):
             pts = []
             for chain in chains:
                 for pt in chain.get('points') or []:
@@ -515,8 +604,18 @@ class CloudWidget(QWidget):
                         continue
             return pts
 
-        rpts = _refit_pts(refits)
-        if not xs and not segs and not rpts and not size_boxes:
+        rpts = _chain_pts(refits)
+        # Wireframe only for scene centre / empty check. Filled faces
+        # (especially basin fans with a repeated apex, or densified rings)
+        # would bias the orbit pivot toward those meshes so they appear to
+        # spin apart from the XYZ cloud.
+        swire = [c for c in structures if not c.get('face')]
+        spts = _chain_pts(swire)
+        has_struct_faces = any(bool(c.get('face')) for c in structures)
+        if (
+            not xs and not segs and not rpts and not spts
+            and not size_boxes and not has_struct_faces
+        ):
             self._wx = []
             self._wy = []
             self._wz = []
@@ -532,6 +631,10 @@ class CloudWidget(QWidget):
             self._refit_tip = []
             self._refit_nodes = []
             self._refit_node_cols = []
+            self._struct_a = []
+            self._struct_b = []
+            self._struct_cols = []
+            self._struct_faces = []
             self._size_corners = []
             self._size_cols = []
             self._size_groups = []
@@ -546,6 +649,18 @@ class CloudWidget(QWidget):
             z_src.append(b[2])
         for pt in rpts:
             z_src.append(pt[2])
+        for pt in spts:
+            z_src.append(pt[2])
+        for chain in structures:
+            if not chain.get('face'):
+                continue
+            for pt in chain.get('points') or []:
+                with suppress(TypeError, ValueError, IndexError):
+                    z_src.append(float(pt[2]))
+            for hole in chain.get('holes') or []:
+                for pt in hole:
+                    with suppress(TypeError, ValueError, IndexError):
+                        z_src.append(float(pt[2]))
         for corners, _c, _g in size_boxes:
             for pt in corners:
                 z_src.append(pt[2])
@@ -561,7 +676,7 @@ class CloudWidget(QWidget):
                 all_x.append(pt[0])
                 all_y.append(pt[2] - z_floor)
                 all_z.append(-pt[1])
-        for pt in rpts:
+        for pt in rpts + spts:
             all_x.append(pt[0])
             all_y.append(pt[2] - z_floor)
             all_z.append(-pt[1])
@@ -597,6 +712,22 @@ class CloudWidget(QWidget):
                 float(pt[2]) - z_floor - cy,
                 -float(pt[1]) - cz,
             )
+
+        def _pts_local(raw_pts):
+            pts = []
+            for pt in raw_pts or []:
+                try:
+                    pts.append((float(pt[0]), float(pt[1]), float(pt[2])))
+                except (TypeError, ValueError, IndexError):
+                    continue
+            if (
+                len(pts) >= 2
+                and abs(pts[0][0] - pts[-1][0]) <= 1e-9
+                and abs(pts[0][1] - pts[-1][1]) <= 1e-9
+                and abs(pts[0][2] - pts[-1][2]) <= 1e-9
+            ):
+                pts = pts[:-1]
+            return [_to_local(pt) for pt in pts]
 
         self._seg_a = []
         self._seg_b = []
@@ -634,6 +765,71 @@ class CloudWidget(QWidget):
                 for pt in pts:
                     self._refit_nodes.append(_to_local(pt))
                     self._refit_node_cols.append(color)
+        self._struct_a = []
+        self._struct_b = []
+        self._struct_cols = []
+        # Group fills by structure id so a bowl/prism sorts as one rigid unit
+        # (per-triangle translucent sort looks like spinning on itself).
+        face_groups = {}  # key -> [parts, color, opac]
+        face_order = []
+        for chain in structures:
+            if chain.get('face'):
+                outer = _pts_local(chain.get('points'))
+                if len(outer) < 3:
+                    continue
+                holes = []
+                for hole in chain.get('holes') or []:
+                    hpts = _pts_local(hole)
+                    if len(hpts) >= 3:
+                        holes.append(hpts)
+                color = QColor(chain.get('color') or QColor('#888888'))
+                try:
+                    opac = float(chain.get('fill_opacity', 0.35))
+                except (TypeError, ValueError):
+                    opac = 0.35
+                opac = max(0.0, min(1.0, opac))
+                key = chain.get('id')
+                if key is None:
+                    key = ('anon', len(face_order))
+                if key not in face_groups:
+                    face_groups[key] = [[], color, opac]
+                    face_order.append(key)
+                face_groups[key][0].append((outer, holes))
+                face_groups[key][1] = color
+                face_groups[key][2] = opac
+                continue
+            pts = []
+            for pt in chain.get('points') or []:
+                try:
+                    pts.append((float(pt[0]), float(pt[1]), float(pt[2])))
+                except (TypeError, ValueError, IndexError):
+                    continue
+            if len(pts) < 2:
+                continue
+            color = QColor(chain.get('color') or QColor('#888888'))
+            closed = bool(chain.get('closed'))
+            # Rings from ``_close_ring`` already repeat the start; drop it so
+            # wrap-around does not duplicate the closing edge.
+            if (
+                closed
+                and len(pts) >= 2
+                and abs(pts[0][0] - pts[-1][0]) <= 1e-9
+                and abs(pts[0][1] - pts[-1][1]) <= 1e-9
+                and abs(pts[0][2] - pts[-1][2]) <= 1e-9
+            ):
+                pts = pts[:-1]
+            if len(pts) < 2:
+                continue
+            nseg = len(pts) if closed else len(pts) - 1
+            for i in range(nseg):
+                j = (i + 1) % len(pts) if closed else i + 1
+                self._struct_a.append(_to_local(pts[i]))
+                self._struct_b.append(_to_local(pts[j]))
+                self._struct_cols.append(color)
+        self._struct_faces = [
+            (face_groups[k][0], face_groups[k][1], face_groups[k][2])
+            for k in face_order
+        ]
         self._size_corners = []
         self._size_cols = []
         self._size_groups = []
@@ -645,7 +841,10 @@ class CloudWidget(QWidget):
         bx0 = list(self._wx)
         by0 = list(self._wy)
         bz0 = list(self._wz)
-        for vec in self._seg_a + self._seg_b + self._refit_a + self._refit_b:
+        for vec in (
+            self._seg_a + self._seg_b + self._refit_a + self._refit_b
+            + self._struct_a + self._struct_b
+        ):
             bx0.append(vec.x())
             by0.append(vec.y())
             bz0.append(vec.z())
@@ -653,6 +852,17 @@ class CloudWidget(QWidget):
             bx0.append(vec.x())
             by0.append(vec.y())
             bz0.append(vec.z())
+        for parts, _c, _o in self._struct_faces:
+            for outer, holes in parts:
+                for vec in outer:
+                    bx0.append(vec.x())
+                    by0.append(vec.y())
+                    bz0.append(vec.z())
+                for hole in holes:
+                    for vec in hole:
+                        bx0.append(vec.x())
+                        by0.append(vec.y())
+                        bz0.append(vec.z())
         for corners in self._size_corners:
             for vec in corners:
                 bx0.append(vec.x())
@@ -670,11 +880,17 @@ class CloudWidget(QWidget):
             hz = max(hz, abs(self._wz[i]))
         for vec in (
             self._seg_a + self._seg_b + self._refit_a + self._refit_b
-            + self._refit_nodes
+            + self._refit_nodes + self._struct_a + self._struct_b
         ):
             hx = max(hx, abs(vec.x()))
             hy = max(hy, abs(vec.y()))
             hz = max(hz, abs(vec.z()))
+        for parts, _c, _o in self._struct_faces:
+            for outer, holes in parts:
+                for vec in list(outer) + [v for h in holes for v in h]:
+                    hx = max(hx, abs(vec.x()))
+                    hy = max(hy, abs(vec.y()))
+                    hz = max(hz, abs(vec.z()))
         for corners in self._size_corners:
             for vec in corners:
                 hx = max(hx, abs(vec.x()))
@@ -908,8 +1124,9 @@ class CloudWidget(QWidget):
         nseg = len(self._seg_a)
         nref = len(self._refit_a)
         nrefn = len(self._refit_nodes)
+        nstruct = len(getattr(self, '_struct_a', None) or [])
         nsize = len(self._size_corners) if self._size_on else 0
-        if not n and not nseg and not nref and not nrefn and not nsize:
+        if not n and not nseg and not nref and not nrefn and not nstruct and not nsize:
             p.setPen(QColor('#444') if paper else QColor('#bbb'))
             p.drawText(0, 0, w, h, Qt.AlignmentFlag.AlignCenter, 'No points')
             return
@@ -984,11 +1201,77 @@ class CloudWidget(QWidget):
                 continue
             sx, sy = to_screen(ndc)
             items.append((ndc.z(), 3, sx, sy, i))
-        # Far → near; vectors above Size boxes (Size already painted).
-        items.sort(key=lambda t: (-t[0], 0 if t[1] != 0 else 1))
+        # Structure fills: one sort key per structure (all parts move together).
+        faces = getattr(self, '_struct_faces', None) or []
+        for fi, (parts, fcol, opac) in enumerate(faces):
+            depth_acc = 0.0
+            n_d = 0
+            projected = []  # (part_depth, screen_outer, hole_screens)
+            for outer, holes in parts:
+                screen_outer = []
+                part_acc = 0.0
+                part_n = 0
+                ok = True
+                for vec in outer:
+                    clip = _map_clip(mvp, vec)
+                    if _clip_depth(clip) < _CLIP_NEAR_EPS:
+                        ok = False
+                        break
+                    ndc = _ndc_from_clip(clip)
+                    if ndc is None or ndc.z() > 1.2:
+                        ok = False
+                        break
+                    sx, sy = to_screen(ndc)
+                    screen_outer.append((sx, sy))
+                    part_acc += ndc.z()
+                    part_n += 1
+                if not ok or len(screen_outer) < 3:
+                    continue
+                hole_screens = []
+                for hole in holes:
+                    hs = []
+                    for vec in hole:
+                        clip = _map_clip(mvp, vec)
+                        if _clip_depth(clip) < _CLIP_NEAR_EPS:
+                            hs = []
+                            break
+                        ndc = _ndc_from_clip(clip)
+                        if ndc is None or ndc.z() > 1.2:
+                            hs = []
+                            break
+                        sx, sy = to_screen(ndc)
+                        hs.append((sx, sy))
+                        part_acc += ndc.z()
+                        part_n += 1
+                    if len(hs) >= 3:
+                        hole_screens.append(hs)
+                part_depth = part_acc / max(1, part_n)
+                depth_acc += part_acc
+                n_d += part_n
+                projected.append((part_depth, screen_outer, hole_screens))
+            if not projected:
+                continue
+            # Far→near within the structure, then one scene depth for the group.
+            projected.sort(key=lambda t: -t[0])
+            depth = depth_acc / max(1, n_d)
+            items.append((depth, 5, projected, fi))
+        # Structures: always when present (Structures → On); ignore Group.
+        for i in range(nstruct):
+            proj = _project_line_near(
+                mvp, self._struct_a[i], self._struct_b[i], to_screen,
+            )
+            if proj is None:
+                continue
+            depth, ax, ay, bx, by = proj
+            items.append((depth, 4, ax, ay, bx, by, i))
+        # Far → near; fills under structure edges; vectors above points.
+        items.sort(
+            key=lambda t: (-t[0], 0 if t[1] == 5 else (1 if t[1] != 0 else 2))
+        )
         r = max(0.8, self._radius * scale)
         line_w = max(1.0, self._radius * 0.45) * scale
         refit_w = max(1.2, self._radius * 0.55) * scale
+        struct_w = max(1.2, self._radius * 0.55) * scale
         node_r = max(1.0, self._radius * 0.7) * scale
         rim = QColor(28, 25, 22, 170) if paper else None
         rim_w = max(0.6, r * 0.16) if paper else 0.0
@@ -1059,6 +1342,32 @@ class CloudWidget(QWidget):
                     p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(QBrush(col))
                 p.drawEllipse(QPointF(sx, sy), node_r, node_r)
+            elif kind == 4:
+                _z, _k, ax, ay, bx, by, i = item
+                col = self._struct_cols[i]
+                p.setPen(QPen(
+                    col, struct_w, Qt.PenStyle.SolidLine,
+                    Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin,
+                ))
+                p.drawLine(QPointF(ax, ay), QPointF(bx, by))
+            elif kind == 5:
+                _z, _k, projected, fi = item
+                _parts, fcol, opac = self._struct_faces[fi]
+                fill = QColor(fcol)
+                fill.setAlphaF(float(opac))
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QBrush(fill))
+                for _pd, screen_outer, hole_screens in projected:
+                    path = QPainterPath()
+                    path.setFillRule(Qt.FillRule.OddEvenFill)
+                    path.addPolygon(
+                        QPolygonF([QPointF(sx, sy) for sx, sy in screen_outer])
+                    )
+                    for hs in hole_screens:
+                        path.addPolygon(
+                            QPolygonF([QPointF(sx, sy) for sx, sy in hs])
+                        )
+                    p.drawPath(path)
             else:
                 _z, _k, sx, sy, i = item
                 col = self._cols[i]
@@ -1571,14 +1880,20 @@ class Scatter3DDialog(QDialog):
         self._size_fields = None
         self._size_on = False
         self._size_transparent = False
-        self.setWindowTitle('ARSYSplotQGIS · 3D')
+        self._point_cloud = None
+        self._cloud_mask = None
+        self._max_points = None  # None → default 15k; Full fidelity passes uncapped
+        self._repr_meta = None  # last collect meta (LOD / full)
+        self.setWindowTitle(t("title.view3d"))
         self.resize(1080, 720)
         self.setMinimumWidth(920)
         self._ui_theme = 'dark'
         self._gwrap = None
         self._group_scroll = None
+        self._status = None
         self._hint = None
         self._export_compass = True
+        self._status_lod_color = None  # set in apply_theme
 
         from .dock import ToggleSwitch, _icon_button
 
@@ -1596,24 +1911,21 @@ class Scatter3DDialog(QDialog):
         bar = QHBoxLayout()
         bar.setSpacing(4)
         bar.setContentsMargins(0, 0, 0, 0)
-        bar.addWidget(QLabel('Draw'))
-        self.btn_draw_points = QPushButton('Points')
-        self.btn_draw_vectors = QPushButton('Vectors')
-        self.btn_draw_both = QPushButton('Both')
+        bar.addWidget(QLabel(t("ui.draw")))
+        self.btn_draw_points = QPushButton(t("ui.points"))
+        self.btn_draw_vectors = QPushButton(t("ui.vectors"))
+        self.btn_draw_both = QPushButton(t("ui.both"))
         self._draw_group = QButtonGroup(self)
         self._draw_group.setExclusive(True)
         for btn in (self.btn_draw_points, self.btn_draw_vectors, self.btn_draw_both):
             btn.setCheckable(True)
             btn.setObjectName('arsys3dCompact')
             self._draw_group.addButton(btn)
-        self.btn_draw_points.setToolTip(html_tooltip('**P1:** object centre.'))
-        self.btn_draw_vectors.setToolTip(html_tooltip(
-            '**P2→P3** geometric axis after import (legacy P1→P2 if P3 missing).',
-            'Arrow **sense** uses the improved method (adaptive flip from inclination).',
-        ))
-        self.btn_draw_both.setToolTip(html_tooltip(
-            '**Centre** and **axis** of each object.',
-        ))
+        self.btn_draw_points.setToolTip(html_tooltip(*t_parts("tip.draw_points")))
+        self.btn_draw_vectors.setToolTip(
+            html_tooltip(*t_parts("tip.view3d_draw_vectors"))
+        )
+        self.btn_draw_both.setToolTip(html_tooltip(*t_parts("tip.draw_both")))
         self.btn_draw_vectors.setEnabled(False)
         self.btn_draw_both.setEnabled(False)
         self.btn_draw_points.clicked.connect(lambda: self.set_draw_mode('points'))
@@ -1623,10 +1935,10 @@ class Scatter3DDialog(QDialog):
         bar.addWidget(self.btn_draw_vectors)
         bar.addWidget(self.btn_draw_both)
 
-        bar.addWidget(QLabel('Size'))
+        bar.addWidget(QLabel(t("ui.size")))
         self._size_label = QLabel('%.2f' % SIZE_PX_DEFAULT)
         self._size_label.setMinimumWidth(28)
-        self._size_label.setToolTip(html_tooltip('Point radius (**px**).'))
+        self._size_label.setToolTip(html_tooltip(*t_parts("tip.view3d_size_label")))
         slider = QSlider(Qt.Orientation.Horizontal)
         slider.setRange(0, SIZE_SLIDER_MAX)
         slider.setSingleStep(1)
@@ -1634,16 +1946,14 @@ class Scatter3DDialog(QDialog):
         slider.setValue(size_slider_from_px(SIZE_PX_DEFAULT))
         slider.setMinimumWidth(44)
         slider.setMaximumWidth(72)
-        slider.setToolTip(html_tooltip(
-            'Point radius. Unit: **px**. Fine below 4; max **10**.',
-        ))
+        slider.setToolTip(html_tooltip(*t_parts("tip.view3d_size_slider")))
         slider.valueChanged.connect(self._on_size)
         bar.addWidget(slider)
         bar.addWidget(self._size_label)
-        bar.addWidget(QLabel('Arrow'))
+        bar.addWidget(QLabel(t("ui.arrow")))
         self._arrow_label = QLabel('%.2f' % self._arrow_size)
         self._arrow_label.setMinimumWidth(28)
-        self._arrow_label.setToolTip(html_tooltip('Arrow-head size (**mm**).'))
+        self._arrow_label.setToolTip(html_tooltip(*t_parts("tip.view3d_arrow_label")))
         self._arrow_slider = QSlider(Qt.Orientation.Horizontal)
         self._arrow_slider.setRange(0, ARROW_SLIDER_MAX)
         self._arrow_slider.setSingleStep(1)
@@ -1651,66 +1961,47 @@ class Scatter3DDialog(QDialog):
         self._arrow_slider.setValue(arrow_slider_from_mm(self._arrow_size))
         self._arrow_slider.setMinimumWidth(44)
         self._arrow_slider.setMaximumWidth(72)
-        self._arrow_slider.setToolTip(html_tooltip(
-            'Arrow-head size. Unit: **mm**.',
-        ))
+        self._arrow_slider.setToolTip(
+            html_tooltip(*t_parts("tip.view3d_arrow_slider"))
+        )
         self._arrow_slider.valueChanged.connect(self._on_arrow)
         bar.addWidget(self._arrow_slider)
         bar.addWidget(self._arrow_label)
 
         self.chk_axes = _bar_switch(
-            'Axes', True,
-            '**Screen:** XYZ triad at the model origin.',
-            'Does not control the export corner compass (see **Compass**).',
+            t("ui.axes"), True, *t_parts("tip.view3d_axes"),
         )
         self.chk_axes.toggled.connect(self._on_axes_toggled)
         self.chk_box = _bar_switch(
-            'Box', True,
-            '**Data box** wireframe (X/Y/Z colours).',
-            'Shown in this window **and** included on paper export when On.',
+            t("ui.box"), True, *t_parts("tip.view3d_box"),
         )
         self.chk_box.toggled.connect(self._on_box_toggled)
         self.chk_labels = _bar_switch(
-            'Labels', True,
-            '**Box edges:** side length (m) + metre ticks on the three front edges.',
-            'Screen **and** paper export. Requires **Box** On.',
+            t("ui.labels"), True, *t_parts("tip.view3d_labels"),
         )
         self.chk_labels.toggled.connect(self._on_labels_toggled)
         self.chk_compass = _bar_switch(
-            'Compass', True,
-            '**Export only:** metre-scaled XYZ compass in a **framed panel** '
-            'under the plot (outside the drawing area).',
-            'Independent of **Axes** (screen triad).',
+            t("ui.compass"), True, *t_parts("tip.view3d_compass"),
         )
         self.chk_compass.toggled.connect(self._on_compass_toggled)
 
         bar.addStretch(1)
         # Same icon chrome as PlotPane / ZoomWindow (Fit · Export · Close).
-        self.btn_fit = _icon_button(
-            'fit.svg',
-            '**Fit** the view to the data (after orbit / pan / zoom).',
-        )
+        self.btn_fit = _icon_button('fit.svg', t("tip.view3d_fit"))
         self.btn_fit.clicked.connect(self._fit)
         bar.addWidget(self.btn_fit)
-        self.btn_export = _icon_button(
-            'export.svg',
-            'Export a **paper** figure (PNG/SVG). '
-            'Respects **Box**, **Labels** and **Compass** switches; title/legend in the dialog.',
-        )
+        self.btn_export = _icon_button('export.svg', t("tip.view3d_export"))
         self.btn_export.clicked.connect(self._export_image)
         bar.addWidget(self.btn_export)
-        self.btn_close = _icon_button(
-            'close.svg',
-            '**Close** this 3D window.',
-        )
+        self.btn_close = _icon_button('close.svg', t("tip.view3d_close"))
         self.btn_close.clicked.connect(self.close)
         bar.addWidget(self.btn_close)
 
         filt = QHBoxLayout()
-        filt.addWidget(QLabel('Group'))
-        btn_all = QPushButton('All')
-        btn_none = QPushButton('None')
-        btn_inv = QPushButton('Invert')
+        filt.addWidget(QLabel(t("ui.group")))
+        btn_all = QPushButton(t("ui.all_short"))
+        btn_none = QPushButton(t("ui.none"))
+        btn_inv = QPushButton(t("ui.invert"))
         btn_all.clicked.connect(lambda: self._set_all(True))
         btn_none.clicked.connect(lambda: self._set_all(False))
         btn_inv.clicked.connect(self._invert)
@@ -1731,16 +2022,17 @@ class Scatter3DDialog(QDialog):
         filt.addWidget(self._group_scroll, 1)
 
         self.cloud = CloudWidget()
-        self._hint = QLabel(
-            'Left-drag rotate · right-drag pan · wheel zoom. '
-            'P1 = centre · vector = P2→P3.'
-        )
+        self._status = QLabel("")
+        self._status.setWordWrap(True)
+        self._status.setObjectName("arsys3dStatus")
+        self._hint = QLabel(t("view3d.hint"))
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.addLayout(bar)
         layout.addLayout(filt)
         layout.addWidget(self.cloud, 1)
+        layout.addWidget(self._status)
         layout.addWidget(self._hint)
         self.cloud.set_draw_mode(self._display_mode)
         parent_theme = 'dark'
@@ -1759,6 +2051,7 @@ class Scatter3DDialog(QDialog):
                 '#f3f0ea', '#1a1816', '#e8e2d8', '#c8c0b4', '#ddd5c8',
             )
             muted, groove, cloud = '#6b645c', '#ddd5c8', '#faf8f4'
+            lod_ink = '#9a3412'  # terracotta — LOD notice stands out
             # Same tip chrome as dock.tooltip_palette (not inverse).
             tip_bg, tip_ink, tip_border = '#fff8ee', '#1a1816', '#c8c0b4'
         else:
@@ -1766,7 +2059,10 @@ class Scatter3DDialog(QDialog):
                 '#1a1816', '#fff5e6', '#2a2622', '#4a453e', '#3a3530',
             )
             muted, groove, cloud = '#999999', '#2a2622', '#141210'
+            lod_ink = '#f0a15a'
             tip_bg, tip_ink, tip_border = '#1c1916', '#fff5e6', '#3a342e'
+        self._status_muted_color = muted
+        self._status_lod_color = lod_ink
         set_tooltip_chrome(tip_bg, tip_ink)
         tip_css = (
             'QToolTip { background-color:%s; color:%s;'
@@ -1804,6 +2100,7 @@ class Scatter3DDialog(QDialog):
             self._group_scroll.viewport().setStyleSheet('background:%s;' % bg)
         if self._hint is not None:
             self._hint.setStyleSheet('color:%s;' % muted)
+        self._apply_status_style()
         if hasattr(self, 'cloud') and self.cloud is not None:
             self.cloud.set_screen_bg(cloud)
         # Re-apply pane icon chrome + tip CSS after the dialog-wide QPushButton sheet.
@@ -1857,7 +2154,8 @@ class Scatter3DDialog(QDialog):
     def reload(
         self, group_field=None, keep_camera=True, display_mode=None,
         arrow_size=None, vector_fixed=None, vector_len_cm=None, refits=None,
-        size_fields=None, size_on=None, size_transparent=None,
+        structures=None, size_fields=None, size_on=None, size_transparent=None,
+        point_cloud=None, cloud_mask=None, max_points=None,
     ):
         if group_field:
             self._group_field = group_field
@@ -1878,8 +2176,10 @@ class Scatter3DDialog(QDialog):
             self._size_on = bool(size_on)
         if size_transparent is not None:
             self._size_transparent = bool(size_transparent)
+        if max_points is not None:
+            self._max_points = max_points
+        parent = self.parent()
         if refits is None:
-            parent = self.parent()
             getter = getattr(parent, '_refit_payload_for_3d', None)
             if callable(getter):
                 with suppress(Exception):
@@ -1887,24 +2187,79 @@ class Scatter3DDialog(QDialog):
             if refits is None:
                 refits = getattr(self, '_refits', None) or []
         self._refits = list(refits or [])
+        if structures is None:
+            getter = getattr(parent, '_structure_payload_for_3d', None)
+            if callable(getter):
+                with suppress(Exception):
+                    structures = getter()
+            if structures is None:
+                structures = getattr(self, '_structures', None) or []
+        self._structures = list(structures or [])
+        if point_cloud is not None:
+            self._point_cloud = point_cloud
+        if cloud_mask is not None or point_cloud is not None:
+            self._cloud_mask = cloud_mask
         size_fields = self._size_fields if self._size_on else None
         size_on_top = bool(self._size_on and not self._size_transparent)
-        xs, ys, zs, cols, groups, lookup, segs, boxes = _collect_points(
-            self.layer, self._group_field,
-            vector_fixed=bool(getattr(self, '_vector_fixed', False)),
-            vector_len_cm=float(
-                getattr(self, '_vector_len_cm', VECTOR_LEN_CM_DEFAULT)
-                or VECTOR_LEN_CM_DEFAULT
-            ),
-            size_fields=size_fields,
-            size_on_top=size_on_top,
+        cloud = getattr(self, '_point_cloud', None)
+        use_store = bool(
+            cloud is not None
+            and getattr(cloud, 'n', 0) > 0
+            and (
+                self.layer is None
+                or not self.layer.isValid()
+                or int(self.layer.featureCount() or 0) < 1
+                or cloud.has_axes()
+            )
         )
+        # Prefer store whenever lean (empty layer) or when store carries axes.
+        lean_layer = False
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            lean_layer = str(self.layer.customProperty('arsysplotqgis_lean') or '') in (
+                '1', 'true', 'True',
+            )
+        if cloud is not None and getattr(cloud, 'n', 0) > 0 and (
+            lean_layer or int(self.layer.featureCount() or 0) < 1
+        ):
+            use_store = True
+        meta = {"filtered": 0, "drawn": 0, "lod": False, "cap": 0}
+        if use_store:
+            xs, ys, zs, cols, groups, lookup, segs, boxes, meta = (
+                _collect_from_store(
+                    cloud,
+                    getattr(self, '_cloud_mask', None),
+                    group_field=self._group_field,
+                    vector_fixed=bool(getattr(self, '_vector_fixed', False)),
+                    vector_len_cm=float(
+                        getattr(self, '_vector_len_cm', VECTOR_LEN_CM_DEFAULT)
+                        or VECTOR_LEN_CM_DEFAULT
+                    ),
+                    size_on=bool(self._size_on),
+                    size_on_top=size_on_top,
+                    max_points=getattr(self, '_max_points', None),
+                )
+            )
+        else:
+            xs, ys, zs, cols, groups, lookup, segs, boxes, meta = (
+                _collect_points(
+                    self.layer, self._group_field,
+                    vector_fixed=bool(getattr(self, '_vector_fixed', False)),
+                    vector_len_cm=float(
+                        getattr(self, '_vector_len_cm', VECTOR_LEN_CM_DEFAULT)
+                        or VECTOR_LEN_CM_DEFAULT
+                    ),
+                    size_fields=size_fields,
+                    size_on_top=size_on_top,
+                )
+            )
         self._lookup = lookup
         self.cloud.set_size_mode(self._size_on, self._size_transparent)
         self.cloud.set_cloud(
             xs, ys, zs, cols, groups, keep_camera=keep_camera, segs=segs,
-            refits=self._refits, size_boxes=boxes if self._size_on else None,
+            refits=self._refits, structures=self._structures,
+            size_boxes=boxes if self._size_on else None,
         )
+        self._set_repr_status(meta)
         has_vectors = bool(segs)
         if hasattr(self, 'btn_draw_vectors'):
             self.btn_draw_vectors.setEnabled(has_vectors)
@@ -1919,6 +2274,49 @@ class Scatter3DDialog(QDialog):
         for _corners, _c, g in (boxes or ()):
             filter_groups.append(g)
         self._rebuild_group_filters(filter_groups, lookup)
+
+    def _apply_status_style(self):
+        lab = getattr(self, '_status', None)
+        if lab is None:
+            return
+        meta = getattr(self, '_repr_meta', None) or {}
+        lod = bool(meta.get('lod'))
+        color = getattr(self, '_status_lod_color', None) if lod else getattr(
+            self, '_status_muted_color', None
+        )
+        if not color:
+            color = '#f0a15a' if lod else '#999999'
+        weight = '600' if lod else '400'
+        lab.setStyleSheet('color:%s; font-weight:%s;' % (color, weight))
+
+    def _set_repr_status(self, meta):
+        """Footer line: full filter vs spatial LOD sample (cap)."""
+        self._repr_meta = dict(meta or {})
+        lab = getattr(self, '_status', None)
+        if lab is None:
+            return
+        filtered = int(self._repr_meta.get('filtered') or 0)
+        drawn = int(self._repr_meta.get('drawn') or 0)
+        cap = int(self._repr_meta.get('cap') or 0)
+        lod = bool(self._repr_meta.get('lod'))
+        if lod:
+            lab.setText(
+                t(
+                    "view3d.status_lod",
+                    drawn=fmt_int(drawn),
+                    filtered=fmt_int(filtered),
+                    cap=fmt_int(cap),
+                )
+            )
+        else:
+            lab.setText(
+                t(
+                    "view3d.status_full",
+                    drawn=fmt_int(drawn),
+                    filtered=fmt_int(filtered),
+                )
+            )
+        self._apply_status_style()
 
     def _rebuild_group_filters(self, groups, lookup):
         prev_active = {
@@ -2459,7 +2857,12 @@ class Scatter3DDialog(QDialog):
             img = self._render_export(opts)
             ok = bool(img is not None and not img.isNull() and img.save(path, 'PNG'))
         if not ok:
-            QMessageBox.warning(self, 'Export', 'Could not write %s' % path)
+            MSG.plugin_notify(
+                self,
+                t("export.write_failed", path=path),
+                level='error',
+                title=t("title.export"),
+            )
 
     def _render_export(self, opts):
         layout = self._export_layout(opts)
@@ -2524,15 +2927,24 @@ class Scatter3DDialog(QDialog):
 def open_3d_view(
     iface, layer, parent=None, group_field=None, display_mode='points',
     arrow_size=None, vector_fixed=False, vector_len_cm=VECTOR_LEN_CM_DEFAULT,
-    refits=None, size_fields=None, size_on=False, size_transparent=False,
+    refits=None, structures=None, size_fields=None, size_on=False,
+    size_transparent=False, point_cloud=None, cloud_mask=None, max_points=None,
 ):
-    if layer is None:
-        QMessageBox.warning(parent, '3D', 'No point layer loaded.')
+    if layer is None and point_cloud is None:
+        MSG.plugin_notify(
+            parent,
+            t("view3d.no_layer"),
+            level='warning',
+            title=t("title.3d"),
+        )
         return False
     size_kw = {
         'size_fields': size_fields,
         'size_on': bool(size_on),
         'size_transparent': bool(size_transparent),
+        'point_cloud': point_cloud,
+        'cloud_mask': cloud_mask,
+        'max_points': max_points,
     }
     live = []
     for dlg in getattr(iface, '_arsysplotqgis_3d', []):
@@ -2545,7 +2957,7 @@ def open_3d_view(
             group_field, keep_camera=True,
             display_mode=display_mode, arrow_size=arrow_size,
             vector_fixed=vector_fixed, vector_len_cm=vector_len_cm,
-            refits=refits, **size_kw,
+            refits=refits, structures=structures, **size_kw,
         )
         dlg.raise_()
         dlg.activateWindow()
@@ -2556,13 +2968,13 @@ def open_3d_view(
         arrow_size=arrow_size,
         vector_fixed=vector_fixed, vector_len_cm=vector_len_cm,
     )
-    # __init__ already reloads; apply Size / refits from the dock.
+    # __init__ already reloads; apply Size / refits / structures / store.
     with suppress(AttributeError, RuntimeError, TypeError, ValueError):
         dlg.reload(
             group_field, keep_camera=False,
             display_mode=display_mode, arrow_size=arrow_size,
             vector_fixed=vector_fixed, vector_len_cm=vector_len_cm,
-            refits=refits, **size_kw,
+            refits=refits, structures=structures, **size_kw,
         )
     dlg.show()
     if not hasattr(iface, '_arsysplotqgis_3d'):
@@ -2587,8 +2999,9 @@ def apply_open_theme(iface, theme_name):
 
 def refresh_open_views(
     iface, layer, group_field=None, display_mode=None, arrow_size=None,
-    vector_fixed=None, vector_len_cm=None, refits=None,
+    vector_fixed=None, vector_len_cm=None, refits=None, structures=None,
     size_fields=None, size_on=None, size_transparent=None,
+    point_cloud=None, cloud_mask=None, max_points=None,
 ):
     kept = []
     for dlg in getattr(iface, '_arsysplotqgis_3d', []):
@@ -2607,9 +3020,13 @@ def refresh_open_views(
                 display_mode=display_mode, arrow_size=arrow_size,
                 vector_fixed=vector_fixed, vector_len_cm=vector_len_cm,
                 refits=refits,
+                structures=structures,
                 size_fields=size_fields,
                 size_on=size_on,
                 size_transparent=size_transparent,
+                point_cloud=point_cloud,
+                cloud_mask=cloud_mask,
+                max_points=max_points,
             )
     if hasattr(iface, '_arsysplotqgis_3d'):
         iface._arsysplotqgis_3d = kept
