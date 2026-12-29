@@ -5,8 +5,10 @@ import math
 import os
 import re
 from contextlib import contextmanager, suppress
+from typing import ClassVar
 
 from qgis.core import (
+    NULL,
     QgsCoordinateReferenceSystem,
     QgsMapRendererCustomPainterJob,
     QgsPointXY,
@@ -71,22 +73,21 @@ from . import density as D
 from . import density_grid as DG  # Phase 2 removable
 from . import export_dialog as E
 from . import flip_view as FV
-from . import importer, notify as MSG, view3d
+from . import importer, view3d
 from . import layers as L
+from . import notify as MSG
 from . import point_cloud as PC
 from . import profile as P
 from . import quadre_grid as QG
 from . import refits as R
-from . import structures as ST
 from . import settings_store as SStore
+from . import source_info as SI
+from . import structures as ST
 from . import style_file as SF
 from . import workspace_gpkg as WG
 from .colors_util import css_hex, pick_measure_stroke
-from .i18n_ui import available_languages
-from .i18n_ui import current_lang
-from .i18n_ui import fmt_int
+from .i18n_ui import available_languages, current_lang, fmt_int, t, t_parts
 from .i18n_ui import load as load_ui_strings
-from .i18n_ui import t, t_parts
 
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
 ICONS_DIR = os.path.join(PLUGIN_DIR, "icons")
@@ -319,6 +320,8 @@ def resources_cell_css():
         "  padding:0px 2px; font-size:9px; min-height:18px; }}"
         "QWidget#arsysResourcesCell QLabel {{"
         "  font-size:9px; }}"
+        "QWidget#arsysResourcesCell QLabel#arsysResourcesTitle {{"
+        "  color:{muted}; font-size:11px; letter-spacing:0.04em; }}"
     ).format(**t) + TOOLTIP_CSS
 
 
@@ -353,7 +356,6 @@ def popup_menu_css():
 
 def menu_button_css():
     """Push-button that owns a QMenu: visible split + chevron affordance."""
-    t = UI_THEME
     return (
         compact_btn_css()
         + (
@@ -728,9 +730,24 @@ POINT_INFO_SMALL_FIELDS = (
 FIND_LIST_FIELDS = ("id", "quadre", "numero", "material")
 
 
+def _is_qgis_null(value):
+    """True for a QGIS NULL. Python None is not treated as QGIS NULL."""
+    if value is None:
+        return False
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        if value is NULL or value == NULL:
+            return True
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        if hasattr(value, "isNull") and value.isNull():
+            return True
+    return False
+
+
 def _point_info_cell_text(value):
     if value is None:
         return "—"
+    if _is_qgis_null(value):
+        return ""
     if isinstance(value, float):
         if math.isnan(value):
             return "—"
@@ -751,7 +768,7 @@ def _find_sort_key(value):
 
     ``(0, float)`` numeric · ``(1, str)`` text · ``(2, "")`` empty/missing.
     """
-    if value is None:
+    if value is None or _is_qgis_null(value):
         return (2, "")
     if isinstance(value, bool):
         return (1, "true" if value else "false")
@@ -1645,7 +1662,7 @@ class PlotCanvas(QgsMapCanvas):
         ext = QgsRectangle(self.extent())
         if ext.isEmpty():
             return
-        icx, icy, w, h, inner_w, inner_h = self._axis_frame_px()
+        icx, icy, w, h, _inner_w, _inner_h = self._axis_frame_px()
         try:
             mupp = float(self.mapUnitsPerPixel())
         except (AttributeError, RuntimeError, TypeError, ValueError):
@@ -2242,6 +2259,16 @@ class PlotPane(QWidget):
             ext = L.padded_data_extent(srcs)
         if ext is None or ext.isEmpty():
             ext = L.union_extent(self.canvas.layers() or [])
+        if (
+            dock is not None
+            and ext is not None
+            and not ext.isEmpty()
+            and hasattr(dock, "_union_rect_with_structures")
+        ):
+            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                ext = dock._union_rect_with_structures(
+                    self, ext, visible_only=True
+                )
         if ext is not None and not ext.isEmpty():
             if not from_canvas_ext:
                 ext = self._fit_extent_for_canvas(ext)
@@ -3270,6 +3297,16 @@ class PlotPane(QWidget):
                         AttributeError, RuntimeError, TypeError, ValueError
                     ):
                         ext = dock._expand_section_extent_for_profile(self, ext)
+            if (
+                dock is not None
+                and ext is not None
+                and not ext.isEmpty()
+                and hasattr(dock, "_union_rect_with_structures")
+            ):
+                with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                    ext = dock._union_rect_with_structures(
+                        self, ext, visible_only=True
+                    )
             if ext is not None and not ext.isEmpty():
                 self.canvas.fit_data_extent(self._fit_extent_for_canvas(ext))
                 did_fit = True
@@ -4390,11 +4427,12 @@ class ARSYSDock(QMainWindow):
 
         self._root = QWidget()
         split = QSplitter(Qt.Orientation.Horizontal)
+        self._split = split
         split.addWidget(self._make_side())
         split.addWidget(self._make_stage())
         split.setStretchFactor(0, 0)
         split.setStretchFactor(1, 1)
-        split.setSizes([280, 900])
+        split.setSizes([356, 900])
         layout = QVBoxLayout(self._root)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(split)
@@ -4476,6 +4514,7 @@ class ARSYSDock(QMainWindow):
         if not self._theme_shown:
             self._theme_shown = True
             QTimer.singleShot(0, self._apply_ui_theme)
+        QTimer.singleShot(0, self._fit_side_for_option_tabs)
         if self.source:
             QTimer.singleShot(0, self._refresh_canvases)
 
@@ -4546,6 +4585,7 @@ class ARSYSDock(QMainWindow):
             (getattr(self, "btn_3d", None), "ui.open_3d", "tip.3d"),
             (getattr(self, "chk_full_fidelity", None), None, "tip.full_fidelity"),
             (getattr(self, "btn_redraw", None), "ui.redraw", "tip.redraw"),
+            (getattr(self, "btn_file_info", None), "ui.file_info", "tip.file_info"),
             (getattr(self, "btn_find_view_table", None), "ui.view_table", "tip.view_table"),
             (getattr(self, "btn_profile_new", None), "ui.new_profile", "tip.profile_new"),
             (getattr(self, "btn_refits_load", None), "ui.load_ellipsis", "tip.refits_load"),
@@ -4587,6 +4627,8 @@ class ARSYSDock(QMainWindow):
             if key:
                 with suppress(AttributeError, RuntimeError, TypeError, ValueError):
                     widget.setText(t(key))
+                    if widget is getattr(self, "chk_structure_inspect_fill", None):
+                        widget.setMinimumWidth(widget.sizeHint().width())
             if tip_key:
                 with suppress(AttributeError, RuntimeError, TypeError, ValueError):
                     widget.setToolTip(L.html_tooltip(*t_parts(tip_key)))
@@ -4603,6 +4645,8 @@ class ARSYSDock(QMainWindow):
             (getattr(self, "_dens_scale_box", None), "ui.density_scale"),
             (getattr(self, "_density_grid_box", None), "ui.density_grid"),
             (getattr(self, "_profile_export_box", None), "ui.profile_export"),
+            (getattr(self, "_refit_select_box", None), "ui.select"),
+            (getattr(self, "_structure_select_box", None), "ui.select"),
             (getattr(self, "_structure_inspect_box", None), "ui.edit"),
         ):
             if box is not None:
@@ -4635,6 +4679,7 @@ class ARSYSDock(QMainWindow):
                 if tid:
                     with suppress(AttributeError, RuntimeError, TypeError, ValueError):
                         tabs.setTabText(i, t(f"tab.{tid}"))
+        self._fit_side_for_option_tabs()
         # Pane titles (LONG/TRANS may use profile axis labels).
         with suppress(AttributeError, RuntimeError, TypeError, ValueError):
             if getattr(self, "plan", None) is not None:
@@ -5058,6 +5103,39 @@ class ARSYSDock(QMainWindow):
                 L.html_tooltip(*t_parts("tip.last_missing"))
             )
 
+    def _fit_side_for_option_tabs(self):
+        """Open the left column wide enough for General…Structures."""
+        if not self.isVisible():
+            return
+        split = getattr(self, "_split", None)
+        side = getattr(self, "_side", None)
+        tabs = getattr(self, "opt_tabs", None)
+        if split is None or side is None or tabs is None:
+            return
+        bar = tabs.tabBar()
+        if bar is None or bar.count() <= 0 or bar.width() <= 0:
+            return
+        last = bar.tabRect(bar.count() - 1)
+        if not last.isValid():
+            return
+        overflow = int(last.right()) + 1 - int(bar.width())
+        if overflow <= 0:
+            fitted = int(side.width() or 0)
+            if fitted > side.minimumWidth():
+                side.setMinimumWidth(min(fitted, side.maximumWidth()))
+            return
+        need = int(side.width() or 0) + overflow + 4
+        if need > side.maximumWidth():
+            side.setMaximumWidth(need)
+        if side.minimumWidth() < need:
+            side.setMinimumWidth(need)
+        sizes = split.sizes()
+        total = sum(sizes) if sizes else 0
+        if total <= 0:
+            total = max(int(self.width() or 0), need + 400)
+        stage = max(1, total - need)
+        split.setSizes([need, stage])
+
     def _restore_startup_prefs(self):
         """Restore chrome / Options prefs that do not need loaded data."""
         state = SStore.load_state()
@@ -5453,6 +5531,10 @@ class ARSYSDock(QMainWindow):
                 with suppress(AttributeError, RuntimeError, TypeError, ValueError):
                     self._on_structure_style_changed()
 
+            # Structures may have widened the XYZ bars; re-apply saved spans
+            # against the expanded site bounds.
+            self._apply_filter_spans(session.get("filter_span"))
+
             # Size / grids that need enabled widgets after attach.
             if isinstance(ui, dict):
                 if (
@@ -5519,9 +5601,10 @@ class ARSYSDock(QMainWindow):
                         tabs.setCurrentIndex(i)
                 if want_density and self.source is not None:
                     with suppress(AttributeError, RuntimeError, TypeError, ValueError):
-                        if getattr(self, "_view_mode", None) != "density":
-                            self._set_view_mode("density", rebuild_density=True)
-                        elif not getattr(self, "density_on", False):
+                        if (
+                            getattr(self, "_view_mode", None) != "density"
+                            or not getattr(self, "density_on", False)
+                        ):
                             self._set_view_mode("density", rebuild_density=True)
                     if (
                         getattr(self, "chk_dens_grid", None) is not None
@@ -5650,9 +5733,10 @@ class ARSYSDock(QMainWindow):
                     if not refits_text:
                         rpath = str(getattr(self, "_refit_path", "") or "")
                         if rpath and os.path.isfile(rpath):
-                            with suppress(OSError, UnicodeDecodeError):
-                                with open(rpath, "r", encoding="utf-8") as fh:
-                                    refits_text = fh.read()
+                            with suppress(OSError, UnicodeDecodeError), open(
+                                rpath, "r", encoding="utf-8"
+                            ) as fh:
+                                refits_text = fh.read()
                 structures_text = ""
                 if getattr(self, "_structure_records", None):
                     styles = dict(
@@ -5664,9 +5748,10 @@ class ARSYSDock(QMainWindow):
                     if not structures_text:
                         spath = str(getattr(self, "_structure_path", "") or "")
                         if spath and os.path.isfile(spath):
-                            with suppress(OSError, UnicodeDecodeError):
-                                with open(spath, "r", encoding="utf-8") as fh:
-                                    structures_text = fh.read()
+                            with suppress(OSError, UnicodeDecodeError), open(
+                                spath, "r", encoding="utf-8"
+                            ) as fh:
+                                structures_text = fh.read()
                 WG.write_workspace_gpkg(
                     path,
                     points,
@@ -5717,6 +5802,7 @@ class ARSYSDock(QMainWindow):
                     points_src, name=os.path.basename(path)
                 )
                 L.keep_private(clone)
+                clone.setCustomProperty("arsysplotqgis_file", path)
                 self._attach_source(clone, os.path.basename(path))
                 session = self._session_restore
                 self._session_restore = None
@@ -5990,6 +6076,7 @@ class ARSYSDock(QMainWindow):
             getattr(self, "btn_profile_new", None),
             getattr(self, "btn_reset", None),
             getattr(self, "btn_redraw", None),
+            getattr(self, "btn_file_info", None),
             getattr(self, "btn_3d", None),
         ):
             if btn is not None:
@@ -6041,7 +6128,7 @@ class ARSYSDock(QMainWindow):
                     "background:{}; font-size:9px;".format(t["panel"])
                 )
             self._filters_lab.setStyleSheet(
-                "color:{}; font-size:9px; font-weight:600;".format(t["muted"])
+                "color:{};font-size:11px;letter-spacing:0.04em;".format(t["muted"])
             )
             self._style_coord_labels()
             self._style_resources_status()
@@ -6193,12 +6280,19 @@ class ARSYSDock(QMainWindow):
             _retint_html_tooltips(self._filters_panel, tip["ink"], tip["bg"])
         # Theme / stylesheet can change QGroupBox sizeHint — re-align the row.
         QTimer.singleShot(0, self._sync_resources_tool_row)
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            self._refit_structure_edit_spins()
+        fill = getattr(self, "chk_structure_inspect_fill", None)
+        if fill is not None:
+            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                fill.setMinimumWidth(fill.sizeHint().width())
 
     def _make_side(self):
         side = QWidget()
         side.setObjectName("arsysSide")
         side.setMinimumWidth(260)
         side.setMaximumWidth(360)
+        # Startup width is widened later so every Options tab label fits.
         self._side = side
         col = QVBoxLayout(side)
         title_row = QHBoxLayout()
@@ -6375,7 +6469,7 @@ class ARSYSDock(QMainWindow):
         self.opt_tabs.tabBar().setExpanding(False)
         self.opt_tabs.tabBar().setUsesScrollButtons(False)
         with suppress(AttributeError, RuntimeError, TypeError, ValueError):
-            # Prefer ElideNone; tight padding keeps all four labels visible.
+            # Prefer ElideNone; the side column opens wide enough for every label.
             self.opt_tabs.tabBar().setElideMode(Qt.TextElideMode.ElideNone)
 
         gen_page = QWidget()
@@ -6669,7 +6763,17 @@ class ARSYSDock(QMainWindow):
             L.html_tooltip(*t_parts("tip.redraw"))
         )
         self.btn_redraw.clicked.connect(self._on_redraw_loaded)
-        gopt.addWidget(self.btn_redraw)
+        self.btn_file_info = QPushButton(t("ui.file_info"))
+        self.btn_file_info.setEnabled(False)
+        self.btn_file_info.setToolTip(
+            L.html_tooltip(*t_parts("tip.file_info"))
+        )
+        self.btn_file_info.clicked.connect(self._on_file_info)
+        redraw_row = QHBoxLayout()
+        redraw_row.setSpacing(8)
+        redraw_row.addWidget(self.btn_redraw, 1)
+        redraw_row.addWidget(self.btn_file_info, 0)
+        gopt.addLayout(redraw_row)
         gopt.addStretch(1)
         self._add_opt_tab(gen_page, "general")
 
@@ -7104,7 +7208,7 @@ class ARSYSDock(QMainWindow):
 
         # ----- Refits (remuntatges overlays; not used by KDE) -----
         # Same packing as Group / Profile: tight rows, Expanding buttons.
-        # Chip area expands into leftover space; scrollbar only when needed.
+        # Select holds chips + All/None; leftover tab space stays below.
         ref_page = QWidget()
         rcol = QVBoxLayout(ref_page)
         rcol.setContentsMargins(6, 8, 6, 6)
@@ -7112,6 +7216,9 @@ class ARSYSDock(QMainWindow):
         # Filename above Load / On
         self.lbl_refits_file = QLabel(t("ui.no_refits"))
         self.lbl_refits_file.setWordWrap(True)
+        self.lbl_refits_file.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum
+        )
         self.lbl_refits_file.setStyleSheet(
             "color:{};".format(UI_THEME.get("muted", "#8a8178"))
         )
@@ -7225,7 +7332,7 @@ class ARSYSDock(QMainWindow):
         self.spn_refit_node_dim.valueChanged.connect(self._on_refit_style_changed)
         node_row.addWidget(self.spn_refit_node_dim, 1)
         rcol.addLayout(node_row)
-        # 5) Black (whole remounting) — Off by default; above All / None
+        # 5) Black (whole remounting) — Off by default; above Select
         black_row = QHBoxLayout()
         black_row.setSpacing(6)
         self.chk_refit_node_black = ToggleSwitch(t("ui.black"))
@@ -7238,7 +7345,34 @@ class ARSYSDock(QMainWindow):
         black_row.addWidget(self.chk_refit_node_black, 0)
         black_row.addStretch(1)
         rcol.addLayout(black_row)
-        # 6) All / None (same as Group: equal Expanding) + chips
+        # 6) Select — chips, then All / None
+        self._refit_select_box = QGroupBox(t("ui.select"))
+        self._refit_select_box.setObjectName("arsysRefitSelect")
+        self._refit_select_box.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum
+        )
+        sel = QVBoxLayout(self._refit_select_box)
+        sel.setContentsMargins(6, 10, 6, 6)
+        sel.setSpacing(5)
+        self.refit_wrap = FlowHost()
+        self.refit_layout = FlowLayout(
+            self.refit_wrap, margin=0, h_spacing=3, v_spacing=2
+        )
+        ref_scroll = QScrollArea()
+        ref_scroll.setObjectName("arsysRefitScroll")
+        ref_scroll.setWidgetResizable(True)
+        ref_scroll.setWidget(self.refit_wrap)
+        ref_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        ref_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        ref_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        # Height follows chips (see _fit_refit_chip_area).
+        ref_scroll.setMinimumHeight(28)
+        ref_scroll.setMaximumHeight(160)
+        ref_scroll.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum
+        )
+        self._refit_scroll = ref_scroll
+        sel.addWidget(ref_scroll, 0)
         chip_bar = QHBoxLayout()
         chip_bar.setSpacing(4)
         self.btn_refits_all = QPushButton(t("ui.all_short"))
@@ -7256,25 +7390,9 @@ class ARSYSDock(QMainWindow):
             )
         chip_bar.addWidget(self.btn_refits_all, 1)
         chip_bar.addWidget(self.btn_refits_none, 1)
-        rcol.addLayout(chip_bar)
-        self.refit_wrap = FlowHost()
-        self.refit_layout = FlowLayout(
-            self.refit_wrap, margin=0, h_spacing=3, v_spacing=2
-        )
-        ref_scroll = QScrollArea()
-        ref_scroll.setObjectName("arsysRefitScroll")
-        ref_scroll.setWidgetResizable(True)
-        ref_scroll.setWidget(self.refit_wrap)
-        ref_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        # Scroll only when chips exceed the free space in the tab.
-        ref_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        ref_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        ref_scroll.setMinimumHeight(28)
-        ref_scroll.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
-        )
-        self._refit_scroll = ref_scroll
-        rcol.addWidget(ref_scroll, 1)
+        sel.addLayout(chip_bar)
+        rcol.addWidget(self._refit_select_box, 0)
+        rcol.addStretch(1)
         self._add_opt_tab(ref_page, "refits")
 
         # ----- Structures (lines + areas overlay; not used by KDE) -----
@@ -7284,6 +7402,9 @@ class ARSYSDock(QMainWindow):
         scol.setSpacing(6)
         self.lbl_structures_file = QLabel(t("ui.no_structures"))
         self.lbl_structures_file.setWordWrap(True)
+        self.lbl_structures_file.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum
+        )
         self.lbl_structures_file.setStyleSheet(
             "color:{};".format(UI_THEME.get("muted", "#8a8178"))
         )
@@ -7387,7 +7508,34 @@ class ARSYSDock(QMainWindow):
         st_black_row.addWidget(self.chk_structure_black, 0)
         st_black_row.addStretch(1)
         scol.addLayout(st_black_row)
-        # 5) All / None + chips
+        # 5) Select — chips, then All / None
+        self._structure_select_box = QGroupBox(t("ui.select"))
+        self._structure_select_box.setObjectName("arsysStructureSelect")
+        self._structure_select_box.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum
+        )
+        sel = QVBoxLayout(self._structure_select_box)
+        sel.setContentsMargins(6, 10, 6, 6)
+        sel.setSpacing(5)
+        self.structure_wrap = FlowHost()
+        self.structure_layout = FlowLayout(
+            self.structure_wrap, margin=0, h_spacing=3, v_spacing=2
+        )
+        st_scroll = QScrollArea()
+        st_scroll.setObjectName("arsysStructureScroll")
+        st_scroll.setWidgetResizable(True)
+        st_scroll.setWidget(self.structure_wrap)
+        st_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        st_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        st_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        # Height follows chips (see _fit_structure_chip_area); do not push Edit down.
+        st_scroll.setMinimumHeight(28)
+        st_scroll.setMaximumHeight(160)
+        st_scroll.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum
+        )
+        self._structure_scroll = st_scroll
+        sel.addWidget(st_scroll, 0)
         st_chip_bar = QHBoxLayout()
         st_chip_bar.setSpacing(4)
         self.btn_structures_all = QPushButton(t("ui.all_short"))
@@ -7411,27 +7559,9 @@ class ARSYSDock(QMainWindow):
             )
         st_chip_bar.addWidget(self.btn_structures_all, 1)
         st_chip_bar.addWidget(self.btn_structures_none, 1)
-        scol.addLayout(st_chip_bar)
-        self.structure_wrap = FlowHost()
-        self.structure_layout = FlowLayout(
-            self.structure_wrap, margin=0, h_spacing=3, v_spacing=2
-        )
-        st_scroll = QScrollArea()
-        st_scroll.setObjectName("arsysStructureScroll")
-        st_scroll.setWidgetResizable(True)
-        st_scroll.setWidget(self.structure_wrap)
-        st_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        st_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        st_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        # Height follows chips (see _fit_structure_chip_area); do not push Edit down.
-        st_scroll.setMinimumHeight(28)
-        st_scroll.setMaximumHeight(160)
-        st_scroll.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum
-        )
-        self._structure_scroll = st_scroll
-        scol.addWidget(st_scroll, 0)
-        # 6) Edit — immediately under chips (not at the bottom of the tab)
+        sel.addLayout(st_chip_bar)
+        scol.addWidget(self._structure_select_box, 0)
+        # 6) Edit — immediately under Select
         self._structure_inspect_box = QGroupBox(t("ui.edit"))
         self._structure_inspect_box.setObjectName("arsysStructureEdit")
         self._structure_inspect_box.setSizePolicy(
@@ -7451,20 +7581,6 @@ class ARSYSDock(QMainWindow):
             self._on_structure_edit_combo
         )
         insp_head.addWidget(self.cmb_structure_edit, 1)
-        self.btn_structure_inspect_reset = QPushButton(t("ui.reset"))
-        self.btn_structure_inspect_reset.setEnabled(False)
-        self.btn_structure_inspect_reset.setStyleSheet(compact_btn_css())
-        self.btn_structure_inspect_reset.setToolTip(
-            L.html_tooltip(*t_parts("tip.structure_inspect_reset"))
-        )
-        self.btn_structure_inspect_reset.clicked.connect(
-            self._on_structure_inspect_reset
-        )
-        insp_head.addWidget(self.btn_structure_inspect_reset, 0)
-        insp.addLayout(insp_head)
-        insp_row = QHBoxLayout()
-        insp_row.setSpacing(6)
-        insp_row.addWidget(QLabel(t("ui.colour")))
         self.btn_structure_inspect_color = QgsColorButton(self._structure_inspect_box)
         self.btn_structure_inspect_color.setAllowOpacity(False)
         self.btn_structure_inspect_color.setColorDialogTitle(t("ui.colour"))
@@ -7479,9 +7595,28 @@ class ARSYSDock(QMainWindow):
         self.btn_structure_inspect_color.colorChanged.connect(
             self._on_structure_inspect_changed
         )
-        insp_row.addWidget(self.btn_structure_inspect_color, 0)
+        insp_head.addWidget(self.btn_structure_inspect_color, 0)
+        self.btn_structure_inspect_reset = QPushButton(t("ui.reset"))
+        self.btn_structure_inspect_reset.setEnabled(False)
+        self.btn_structure_inspect_reset.setStyleSheet(compact_btn_css())
+        self.btn_structure_inspect_reset.setToolTip(
+            L.html_tooltip(*t_parts("tip.structure_inspect_reset"))
+        )
+        self.btn_structure_inspect_reset.clicked.connect(
+            self._on_structure_inspect_reset
+        )
+        insp_head.addWidget(self.btn_structure_inspect_reset, 0)
+        insp.addLayout(insp_head)
+        insp_row = QHBoxLayout()
+        insp_row.setSpacing(6)
         self.chk_structure_inspect_fill = ToggleSwitch(t("ui.fill"))
         self.chk_structure_inspect_fill.setEnabled(False)
+        self.chk_structure_inspect_fill.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+        )
+        self.chk_structure_inspect_fill.setMinimumWidth(
+            self.chk_structure_inspect_fill.sizeHint().width()
+        )
         self.chk_structure_inspect_fill.setToolTip(
             L.html_tooltip(*t_parts("tip.structure_inspect_fill"))
         )
@@ -7500,6 +7635,7 @@ class ARSYSDock(QMainWindow):
         self.spn_structure_inspect_opacity.valueChanged.connect(
             self._on_structure_inspect_changed
         )
+        self._compact_edit_spin(self.spn_structure_inspect_opacity, "1.00")
         insp_row.addWidget(self.spn_structure_inspect_opacity, 1)
         self.spn_structure_inspect_width = QDoubleSpinBox()
         self.spn_structure_inspect_width.setRange(ST.WIDTH_MM_MIN, ST.WIDTH_MM_MAX)
@@ -7513,6 +7649,7 @@ class ARSYSDock(QMainWindow):
         self.spn_structure_inspect_width.valueChanged.connect(
             self._on_structure_inspect_changed
         )
+        self._compact_edit_spin(self.spn_structure_inspect_width, "4.00 mm")
         insp_row.addWidget(self.spn_structure_inspect_width, 1)
         insp.addLayout(insp_row)
         self._structure_inspect_box.hide()
@@ -7568,8 +7705,9 @@ class ARSYSDock(QMainWindow):
         fl.setContentsMargins(4, 2, 4, 4)
         fl.setSpacing(4)
         self._filters_lab = QLabel(t("ui.resources"))
+        self._filters_lab.setObjectName("arsysResourcesTitle")
         self._filters_lab.setStyleSheet(
-            "color:{}; font-size:9px; font-weight:600;".format(UI_THEME["muted"])
+            "color:{};font-size:11px;letter-spacing:0.04em;".format(UI_THEME["muted"])
         )
         fl.addWidget(self._filters_lab)
         # 1) Filter first (always): XYZ range
@@ -8617,8 +8755,36 @@ class ARSYSDock(QMainWindow):
             btn.toggled.connect(lambda _on, i=rid: self._on_refit_chip(i))
             layout.addWidget(btn)
             self._refit_btns[rid] = btn
+        QTimer.singleShot(0, self._fit_refit_chip_area)
         with suppress(AttributeError, RuntimeError, TypeError, ValueError):
             self._sync_zoom_controls(rebuild_chips=True)
+
+    def _fit_refit_chip_area(self):
+        """Shrink/grow the Refits chip scroll to wrapped height (capped)."""
+        scroll = getattr(self, "_refit_scroll", None)
+        wrap = getattr(self, "refit_wrap", None)
+        if scroll is None or wrap is None:
+            return
+        vw = scroll.viewport().width() if scroll.viewport() else 0
+        w = max(int(vw), int(scroll.width()) - 8, 100)
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            wrap.setFixedWidth(w)
+        if wrap.hasHeightForWidth():
+            need = int(wrap.heightForWidth(w))
+        else:
+            need = int(wrap.sizeHint().height())
+        n_btns = len(getattr(self, "_refit_btns", {}) or {})
+        if n_btns < 1:
+            need = 28
+        need = max(28, need + 2)
+        cap = 160
+        h = min(need, cap)
+        scroll.setFixedHeight(h)
+        scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+            if need > cap
+            else Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
 
     def _on_refit_chip(self, rid):
         btn = (self._refit_btns or {}).get(rid)
@@ -8756,8 +8922,9 @@ class ARSYSDock(QMainWindow):
             if announce:
                 self.notify(str(exc), level="error", title=t("title.structures"))
             return False
-        # Same site metres as the point cloud — reject if XY ranges never meet.
-        align_msg = None
+        # Same site metres as the point cloud. Distant structures on that
+        # grid are allowed; only a local/projected magnitude mismatch rejects.
+        src_xyz = None
         with suppress(AttributeError, RuntimeError, TypeError, ValueError):
             src_xyz = self._data_xyz_extent()
             if not src_xyz:
@@ -8779,11 +8946,12 @@ class ARSYSDock(QMainWindow):
                             else (0.0, 1.0)
                         ),
                     }
-            align_msg = ST.xy_alignment_issue(records, src_xyz)
-        if align_msg:
+        mismatch = ST.grid_mismatch_issue(records, src_xyz)
+        if mismatch:
             if announce:
-                self.notify(align_msg, level="warning", title=t("title.structures"))
+                self.notify(mismatch, level="warning", title=t("title.structures"))
             return False
+        distant_note = ST.xy_alignment_issue(records, src_xyz)
         self._structure_records = records
         self._structure_path = path
         self._structure_style_seed = ST.seeds_from_records(records)
@@ -8830,6 +8998,9 @@ class ARSYSDock(QMainWindow):
             self.notify(
                 t("structures.loaded", n=len(records), extra=extra), level="success"
             )
+            if distant_note:
+                self.notify(distant_note, level="info", title=t("title.structures"))
+        self._apply_site_frame(reset_filter=bool(announce), refit=True)
         self._refresh_open_3d()
         self._sync_resources_to_qgis()
         self._touch_state()
@@ -8874,7 +9045,9 @@ class ARSYSDock(QMainWindow):
         self._set_structure_inspect(None)
         self._refresh_open_3d()
         self._sync_resources_to_qgis()
-        if refresh:
+        if self.source is not None:
+            self._apply_site_frame(reset_filter=True, refit=bool(refresh))
+        elif refresh:
             self._refresh_canvases()
 
     def _structures_projected(self):
@@ -8984,6 +9157,7 @@ class ARSYSDock(QMainWindow):
         if not getattr(self, "_structure_records", None):
             self._sync_resources_to_qgis()
             return
+        self._apply_site_frame(reset_filter=False, refit=True)
         self._refresh_canvases()
         self._refresh_open_3d()
         self._sync_resources_to_qgis()
@@ -9077,20 +9251,21 @@ class ARSYSDock(QMainWindow):
         )
         mono = self._structure_black()
         styles = self._effective_structure_styles()
-        cmap = {}
         if line_lyr is not None:
-            cmap.update(
-                ST.style_line_layer(
-                    line_lyr, styles=styles, mono=mono, dark_ui=dark_ui
-                )
+            ST.style_line_layer(
+                line_lyr, styles=styles, mono=mono, dark_ui=dark_ui
             )
         if area_lyr is not None:
-            cmap.update(
-                ST.style_area_layer(
-                    area_lyr, styles=styles, mono=mono, dark_ui=dark_ui
-                )
+            ST.style_area_layer(
+                area_lyr, styles=styles, mono=mono, dark_ui=dark_ui
             )
-        self._structure_colors = cmap
+        # Chip colours follow every loaded id. Distant structures are often
+        # outside the XYZ prism until the site frame expands, after chips exist.
+        if not for_paper:
+            self._structure_colors = self._structure_chip_color_map(
+                styles=styles, mono=mono, dark_ui=dark_ui
+            )
+            self._refresh_structure_chip_styles()
         # Section layers hold line + curve + area cuts — style from features,
         # not a copy of the plan line renderer (area ids would be missing).
         for sec in (
@@ -9276,7 +9451,7 @@ class ARSYSDock(QMainWindow):
         if btn is not None:
             c = btn.color()
             if c.isValid():
-                patch["color"] = "#%02x%02x%02x" % (c.red(), c.green(), c.blue())
+                patch["color"] = f"#{c.red():02x}{c.green():02x}{c.blue():02x}"
         if is_area and chk is not None:
             fill_on = bool(chk.isChecked())
             patch["fill"] = fill_on
@@ -9388,10 +9563,71 @@ class ARSYSDock(QMainWindow):
             )
         self._apply_structure_style(refresh=refresh)
 
+    def _compact_edit_spin(self, spn, sample):
+        """Keep Edit opacity / width spins readable without crowding Fill."""
+        spn.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.UpDownArrows)
+        spn.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        spn.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        fm = spn.fontMetrics()
+        try:
+            text_w = int(fm.horizontalAdvance(sample))
+        except AttributeError:
+            text_w = int(fm.width(sample))
+        spn.setMinimumWidth(text_w + 16 + 12)
+        spn.setMaximumWidth(text_w + 16 + 28)
+        line = spn.lineEdit()
+        if line is not None:
+            line.setAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            )
+
+    def _refit_structure_edit_spins(self):
+        opac = getattr(self, "spn_structure_inspect_opacity", None)
+        width = getattr(self, "spn_structure_inspect_width", None)
+        if opac is not None:
+            self._compact_edit_spin(opac, "1.00")
+        if width is not None:
+            self._compact_edit_spin(width, "4.00 mm")
+
+    def _structure_chip_color_map(self, styles=None, mono=False, dark_ui=False):
+        """Paint colour for every loaded structure id (chips / legend fallback)."""
+        styles = dict(styles or self._effective_structure_styles() or {})
+        cmap = {}
+        for rec in getattr(self, "_structure_records", None) or []:
+            rid = rec.get("id")
+            if rid is None:
+                continue
+            key = str(rid)
+            if mono:
+                cmap[key] = QColor(ST._mono_ink(dark_ui))
+                continue
+            st = dict(styles.get(key) or {})
+            color = QColor(st.get("color") or "#888888")
+            if not color.isValid():
+                color = QColor("#888888")
+            cmap[key] = color
+        return cmap
+
+    def _structure_chip_color(self, rid):
+        """Chip colour from Black / effective style, not the current XYZ paint."""
+        colors = getattr(self, "_structure_colors", None) or {}
+        color = colors.get(str(rid))
+        if color is not None and QColor(color).isValid():
+            return QColor(color)
+        if self._structure_black():
+            dark = getattr(self, "ui_theme", "dark") == "dark"
+            return QColor(ST._mono_ink(dark))
+        styles = self._effective_structure_styles()
+        st = dict(styles.get(str(rid)) or {})
+        color = QColor(st.get("color") or "#888888")
+        if not color.isValid():
+            color = QColor("#888888")
+        return color
+
     def _structure_chip_stylesheet(self, rid, color=None):
         """CSS for one structure chip (colour + selected-inspect ring)."""
         if color is None:
-            color = self._structure_colors.get(str(rid), QColor("#888"))
+            color = self._structure_chip_color(rid)
         hexcol = css_hex(color)
         selected = rid == getattr(self, "_structure_inspect_id", None)
         ring = UI_THEME.get("accent", "#d97726") if selected else "transparent"
@@ -10042,7 +10278,7 @@ class ARSYSDock(QMainWindow):
     _OPT_TAB_IDS = (
         "general", "density", "find", "profile", "refits", "structures",
     )
-    _OPT_TAB_LEGACY = {
+    _OPT_TAB_LEGACY: ClassVar[dict] = {
         "General": "general",
         "Density": "density",
         "Find": "find",
@@ -10332,6 +10568,13 @@ class ARSYSDock(QMainWindow):
         """General → Redraw: park Density and Profile; show loaded data."""
         self._clear_find_selection(keep_query=True)
         self._set_view_mode("idle")
+
+    def _on_file_info(self):
+        """General → File info: read-only report of the loaded point source."""
+        if self.source is None or not self.source.isValid():
+            self.notify(t("file_info.need_data"), level="warning", title=t("title.file_info"))
+            return
+        SI.show_source_info(self, self)
 
     def _engage_density_mode(self):
         """Back-compat: Density tab / restore after Load."""
@@ -11735,6 +11978,10 @@ class ARSYSDock(QMainWindow):
             self._sync_resources_to_qgis()
             with suppress(AttributeError, RuntimeError, TypeError, ValueError):
                 self._update_gpkg_buttons()
+            if getattr(self, "btn_file_info", None) is not None:
+                self.btn_file_info.setEnabled(False)
+            if getattr(self, "btn_redraw", None) is not None:
+                self.btn_redraw.setEnabled(False)
         self.long_layer = None
         self.trans_layer = None
         self.line_layer = None
@@ -11804,8 +12051,9 @@ class ARSYSDock(QMainWindow):
 
         Same idea as reopening the plugin empty: park Density/Profile/Refits,
         close Zoom, clear Find/Measure/style/.colors, Flip Off, Stretch/Cross
-        Off, Options → General. Theme / window size are kept. ``reset_view``
-        finishes sizes, XYZ, groups and fit once the new source is attached.
+        Off, Options → General. Theme / window size are kept.
+        ``_apply_loaded_view_defaults`` finishes sizes, XYZ, groups and fit
+        once the source is attached.
         """
         with suppress(AttributeError, RuntimeError, TypeError, ValueError):
             self._filter_timer.stop()
@@ -11937,6 +12185,8 @@ class ARSYSDock(QMainWindow):
     def _attach_source(self, layer, label, style=None, cloud=None, backend=None):
         # Import / Sample / Layer: full wipe. Last sets ``_session_restore`` first.
         restoring = bool(getattr(self, "_session_restore", None))
+        self._attach_label = label
+        self._attach_style = dict(style) if style else None
         if not restoring:
             with suppress(AttributeError, RuntimeError, TypeError, ValueError):
                 self._reset_for_new_data_file()
@@ -11999,6 +12249,10 @@ class ARSYSDock(QMainWindow):
             if cloud is not None and getattr(cloud, "n", 0) > 0:
                 self._point_cloud = cloud
             else:
+                # clear_structures / site frame can reapply the previous
+                # XYZ and group subset. Index the full table, not that slice.
+                with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                    layer.setSubsetString("")
                 with _qgis_busy(t("busy.indexing")):
                     self._point_cloud = PC.PointCloudStore.from_layer(
                         layer, self.group_field
@@ -12105,6 +12359,8 @@ class ARSYSDock(QMainWindow):
             self.btn_recalc_angles.setEnabled(True)
         if getattr(self, "btn_redraw", None) is not None:
             self.btn_redraw.setEnabled(True)
+        if getattr(self, "btn_file_info", None) is not None:
+            self.btn_file_info.setEnabled(True)
         self._sync_resources_to_qgis()
         self._sync_density_controls()
         self._update_profile_ui()
@@ -12121,9 +12377,9 @@ class ARSYSDock(QMainWindow):
         self._rebuild_group_buttons()
         self._set_all_groups(True)
         if not restoring:
-            # Default sizes / Draw / Flip Off / fit — like Reset after a fresh load.
+            # Default sizes / Draw / Flip Off / fit — fresh load of this source.
             with suppress(AttributeError, RuntimeError, TypeError, ValueError):
-                self.reset_view()
+                self._apply_loaded_view_defaults()
         else:
             self._apply_filters_now()
             self.plan.show_layer(
@@ -12458,7 +12714,7 @@ class ARSYSDock(QMainWindow):
     def _reset_range_bounds(self):
         if not self.source:
             return
-        ext = self._data_xyz_extent()
+        ext = self._xyz_bar_extent()
         if not ext:
             return
         self.rng_x.set_bounds(*ext["x"])
@@ -12513,7 +12769,258 @@ class ARSYSDock(QMainWindow):
         self._restore_full_xyz_filter(apply=True)
         self._touch_state()
 
+    def _confirm_plugin_reset(self):
+        """Warn that Reset discards the current session work."""
+        if getattr(self, "_reset_confirm_skip", False):
+            return True
+        reply = QMessageBox.warning(
+            self,
+            t("title.reset"),
+            t("reset.confirm"),
+            QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        return reply == QMessageBox.StandardButton.Ok
+
+    def _layer_is_alive(self, layer):
+        if layer is None:
+            return False
+        try:
+            return bool(layer.isValid())
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            return False
+
+    def _capture_reset_reload(self):
+        """Remember how to load the current points again after a plugin Reset."""
+        src = self.source
+        if src is None:
+            return None
+        recipe = {
+            "label": getattr(self, "_attach_label", None) or self.lbl_file.text(),
+            "style": dict(self._attach_style) if getattr(self, "_attach_style", None) else None,
+        }
+        backend = getattr(self, "_source_backend", None)
+        if self._layer_is_alive(backend) and self._is_user_layer(backend):
+            recipe["kind"] = "layer"
+            recipe["layer"] = backend
+            return recipe
+        path = ""
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            path = str(src.customProperty("arsysplotqgis_file") or "").strip()
+        if path.lower().endswith(".gpkg") and os.path.isfile(path):
+            recipe["kind"] = "gpkg"
+            recipe["path"] = path
+            return recipe
+        mapping = None
+        for candidate in (
+            getattr(self, "_import_mapping_lean", None),
+            getattr(self, "_remembered_source", None),
+        ):
+            if not isinstance(candidate, dict):
+                continue
+            cand_path = str(candidate.get("path") or "").strip()
+            if not cand_path or not os.path.isfile(cand_path):
+                continue
+            if path and os.path.abspath(cand_path) != os.path.abspath(path):
+                continue
+            mapping = dict(candidate)
+            break
+        if mapping is not None:
+            recipe["kind"] = "file"
+            recipe["mapping"] = mapping
+            return recipe
+        legend = getattr(self, "_legend_layer", None)
+        if self._layer_is_alive(legend) and self._is_user_layer(legend):
+            recipe["kind"] = "layer"
+            recipe["layer"] = legend
+            return recipe
+        n_feat = 0
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            n_feat = int(src.featureCount() or 0)
+        if n_feat > 0:
+            clone, _skipped = L.clone_as_private_source(
+                src, name=recipe.get("label") or src.name()
+            )
+            L.keep_private(clone)
+            recipe["kind"] = "memory"
+            recipe["layer"] = clone
+            return recipe
+        return None
+
+    def _restore_startup_controls(self):
+        """Put session controls back to the values of a newly opened plugin."""
+        self._reset_for_new_data_file()
+        self.density_fill = "bands"
+        self._set_density_fill("bands")
+        for widget, value in (
+            (getattr(self, "spn_dens_radius", None), 0.50),
+            (getattr(self, "spn_dens_cell", None), 0.05),
+            (getattr(self, "spn_dens_levels", None), 8),
+            (getattr(self, "sld_dens_width", None), 15),
+            (getattr(self, "spn_dens_min", None), 0.0),
+            (getattr(self, "spn_dens_max", None), 1.0),
+        ):
+            if widget is None:
+                continue
+            widget.blockSignals(True)
+            widget.setValue(value)
+            widget.blockSignals(False)
+        scheme = getattr(self, "cmb_dens_scheme", None)
+        if scheme is not None:
+            scheme.blockSignals(True)
+            idx = scheme.findData(D.DEFAULT_SCHEME)
+            if idx >= 0:
+                scheme.setCurrentIndex(idx)
+            scheme.blockSignals(False)
+        kernel = getattr(self, "cmb_dens_kernel", None)
+        if kernel is not None:
+            kernel.blockSignals(True)
+            kernel.setCurrentIndex(0)
+            kernel.blockSignals(False)
+        for name, checked in (("chk_axis_grid", True), ("chk_square_grid", False)):
+            chk = getattr(self, name, None)
+            if chk is None:
+                continue
+            chk.blockSignals(True)
+            chk.setChecked(checked)
+            chk.blockSignals(False)
+            chk._user_set = False
+        if getattr(self, "chk_full_fidelity", None) is not None:
+            self.chk_full_fidelity.blockSignals(True)
+            self.chk_full_fidelity.setChecked(False)
+            self.chk_full_fidelity.blockSignals(False)
+        for dlg in list(getattr(self.iface, "_arsysplotqgis_3d", [])):
+            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                dlg.close()
+        self.iface._arsysplotqgis_3d = []
+
+    def _clear_main_canvases(self):
+        for pane in (
+            getattr(self, "plan", None),
+            getattr(self, "longp", None),
+            getattr(self, "transp", None),
+        ):
+            canvas = getattr(pane, "canvas", None) if pane is not None else None
+            if canvas is None:
+                continue
+            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                canvas.setLayers([])
+
+    def _reload_after_plugin_reset(self, recipe):
+        """Load the captured source again, without restoring session work."""
+        kind = recipe.get("kind")
+        if kind == "layer":
+            layer = recipe.get("layer")
+            if not self._layer_is_alive(layer):
+                raise ValueError(t("reset.reload_failed"))
+            style = L.imported_layer_style(layer)
+            n_est = 0
+            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                n_est = int(layer.featureCount() or 0)
+            if PC.wants_lean_load(n_est):
+                gfield = L.guess_group_field(layer)
+                cloud = PC.PointCloudStore.from_layer(layer, gfield)
+                if cloud is None or cloud.n < 1:
+                    raise ValueError(t("layer.no_plottable"))
+                shell = L.make_lean_source_shell(
+                    layer, extent=cloud.extent(), name=layer.name()
+                )
+                self._attach_source(
+                    shell, layer.name(), style=style, cloud=cloud, backend=layer
+                )
+            else:
+                clone, _skipped = L.clone_as_private_source(layer)
+                self._attach_source(clone, layer.name(), style=style)
+            self._legend_layer = layer
+            return
+        if kind == "gpkg":
+            path = recipe["path"]
+            points_src, _session, _extras = WG.read_workspace_gpkg(path)
+            clone, _skipped = L.clone_as_private_source(
+                points_src, name=os.path.basename(path)
+            )
+            L.keep_private(clone)
+            clone.setCustomProperty("arsysplotqgis_file", path)
+            self._attach_source(clone, os.path.basename(path))
+            return
+        if kind == "file":
+            mapping = dict(recipe.get("mapping") or {})
+            path = str(mapping.get("path") or "")
+            layer, _skipped, cloud = importer.build_pointz_layer(
+                path,
+                mapping.get("x") or "p1x",
+                mapping.get("y") or "p1y",
+                mapping.get("z") or "",
+                p2x_field=mapping.get("p2x") or "",
+                p2y_field=mapping.get("p2y") or "",
+                p2z_field=mapping.get("p2z") or "",
+                p3x_field=mapping.get("p3x") or "",
+                p3y_field=mapping.get("p3y") or "",
+                p3z_field=mapping.get("p3z") or "",
+                orient_field=mapping.get("orient") or "",
+                pendent_field=mapping.get("pendent") or "",
+                sheet=mapping.get("sheet") or "",
+            )
+            kind_name = "sample" if path == importer.SAMPLE_CSV else "import"
+            self._remember_source(kind_name, mapping)
+            label = recipe.get("label") or os.path.basename(path)
+            self._attach_source(layer, label, cloud=cloud)
+            self._import_mapping_lean = dict(mapping) if cloud is not None else None
+            return
+        if kind == "memory":
+            layer = recipe.get("layer")
+            if not self._layer_is_alive(layer):
+                raise ValueError(t("reset.reload_failed"))
+            clone, _skipped = L.clone_as_private_source(
+                layer, name=recipe.get("label") or layer.name()
+            )
+            self._attach_source(
+                clone,
+                recipe.get("label") or clone.name(),
+                style=recipe.get("style"),
+            )
+            return
+        raise ValueError(t("reset.reload_failed"))
+
     def reset_view(self):
+        """Options Reset: restart the plugin workspace and load the data again.
+
+        Theme, language and window size stay. Session work is discarded.
+        """
+        if not self.source:
+            return
+        if not self._confirm_plugin_reset():
+            return
+        recipe = self._capture_reset_reload()
+        if recipe is None:
+            self.notify(t("reset.reload_failed"), level="error", title=t("title.reset"))
+            return
+        self._session_restore = None
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            self._restore_startup_controls()
+        self._drop_plugin_layers(keep_source=None)
+        self._clear_main_canvases()
+        self.lbl_file.setText(t("ui.no_layer"))
+        self.btn_reset.setEnabled(False)
+        try:
+            with _qgis_busy(t("busy.indexing")):
+                self._reload_after_plugin_reset(recipe)
+        except (
+            AttributeError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+            OSError,
+            WG.WorkspaceGpkgError,
+        ) as exc:
+            self.notify(str(exc), level="error", title=t("title.reset"))
+            return
+        n_pts = int(getattr(self, "_source_point_total", 0) or 0)
+        self.notify(t("reset.done", n=fmt_int(n_pts)), level="success", title=t("title.reset"))
+        self._save_plugin_state()
+
+    def _apply_loaded_view_defaults(self):
+        """Sizes, XYZ, groups and fit after a fresh source attach."""
         if not self.source:
             return
         self._filter_timer.stop()
@@ -12816,6 +13323,136 @@ class ARSYSDock(QMainWindow):
             return None
         return L.xyz_extent(self.source)
 
+    def _structure_xyz_extent(self, visible_only=False):
+        records = list(getattr(self, "_structure_records", None) or [])
+        if not records:
+            return None
+        if visible_only:
+            vis = getattr(self, "_structure_visible", None)
+            ranges = self._xyz_filter_ranges()
+            kept = []
+            for rec in records:
+                rid = rec.get("id")
+                if vis is not None and rid not in vis:
+                    continue
+                if not ST.structure_in_xyz(rec, ranges):
+                    continue
+                kept.append(rec)
+            records = kept
+        return ST.records_xyz_extent(records)
+
+    def _xyz_bar_extent(self):
+        """Resources XYZ bar bounds: points ∪ loaded structures, independent of On.
+
+        Turning Structures Off hides the overlays and restores the drawing
+        frame, but the filter bars keep covering the loaded file so the
+        current X/Y/Z values are not reset.
+        """
+        ext = self._data_xyz_extent()
+        if not getattr(self, "_structure_records", None):
+            return ext
+        return ST.union_xyz_extent(ext, self._structure_xyz_extent(visible_only=False))
+
+    def _site_xyz_extent(self):
+        """Point-cloud XYZ, unioned with loaded structures when they are On."""
+        if not self._structures_projected():
+            return self._data_xyz_extent()
+        return self._xyz_bar_extent()
+
+    def _xyz_filter_covers_bounds(self):
+        ranges = self._xyz_filter_ranges()
+        if not ranges:
+            return True
+        for axis, rng in (
+            ("x", getattr(self, "rng_x", None)),
+            ("y", getattr(self, "rng_y", None)),
+            ("z", getattr(self, "rng_z", None)),
+        ):
+            if rng is None or not hasattr(rng, "_lo"):
+                continue
+            lo, hi = ranges.get(axis) or (None, None)
+            if lo is None:
+                continue
+            if (
+                abs(float(lo) - float(rng._lo)) > 1e-6
+                or abs(float(hi) - float(rng._hi)) > 1e-6
+            ):
+                return False
+        return True
+
+    def _union_rect_with_structures(self, pane, rect, visible_only=False):
+        if rect is None or not self._structures_projected():
+            return rect
+        if getattr(self, "_profile_engaged", False) and getattr(pane, "pane_role", None) in (
+            "long",
+            "trans",
+        ):
+            return rect
+        records = list(getattr(self, "_structure_records", None) or [])
+        if visible_only:
+            vis = getattr(self, "_structure_visible", None)
+            ranges = self._xyz_filter_ranges()
+            records = [
+                rec
+                for rec in records
+                if (vis is None or rec.get("id") in vis) and ST.structure_in_xyz(rec, ranges)
+            ]
+        ext = ST.records_xyz_extent(records)
+        if not ext:
+            return rect
+        key, _pts = self._pane_key_and_points(pane)
+        zs = 1.0 if key == "plan" else float(self._z_stretch() or 1.0)
+        if key == "plan":
+            h0, h1 = ext["x"]
+            v0, v1 = ext["y"]
+        elif key == "long":
+            h0, h1 = ext["x"]
+            v0, v1 = float(ext["z"][0]) * zs, float(ext["z"][1]) * zs
+        elif key == "trans":
+            h0, h1 = ext["y"]
+            v0, v1 = float(ext["z"][0]) * zs, float(ext["z"][1]) * zs
+        else:
+            return rect
+        pad_h = max(0.05, 0.02 * (float(h1) - float(h0) or 1.0))
+        pad_v = max(0.05, 0.02 * (float(v1) - float(v0) or 1.0))
+        extra = QgsRectangle(
+            float(h0) - pad_h,
+            float(v0) - pad_v,
+            float(h1) + pad_h,
+            float(v1) + pad_v,
+        )
+        out = QgsRectangle(rect)
+        out.combineExtentWith(extra)
+        return out
+
+    def _apply_site_frame(self, reset_filter=True, refit=True):
+        """Refresh XYZ bar bounds / home frame after structures load, clear or On."""
+        if self.source is None:
+            return
+        was_full = self._xyz_filter_covers_bounds()
+        old = None if reset_filter else self._xyz_filter_ranges()
+        self._reset_range_bounds()
+        if reset_filter or was_full or not old:
+            self.reset_ranges()
+        else:
+            for axis, rng in (
+                ("x", getattr(self, "rng_x", None)),
+                ("y", getattr(self, "rng_y", None)),
+                ("z", getattr(self, "rng_z", None)),
+            ):
+                if rng is None or axis not in old:
+                    continue
+                rng.set_values(*old[axis])
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            self._apply_filters_now()
+        self._capture_home_extents()
+        if not refit:
+            return
+        if self._adaptive_on():
+            self._fit_filtered_views()
+        else:
+            self._fit_full_extent_views()
+
     def _full_pane_extent(self, pane):
         """Padded full-data frame for a pane (ignores XYZ / group subset).
 
@@ -12850,8 +13487,11 @@ class ARSYSDock(QMainWindow):
                                 float(h0), float(v0), float(h1), float(v1)
                             )
                         )
+                        padded = self._union_rect_with_structures(
+                            pane, padded, visible_only=False
+                        )
                         return self._snap_pane_extent(pane, padded)
-        xyz = self._data_xyz_extent()
+        xyz = self._site_xyz_extent()
         if not xyz:
             return None
         zs = 1.0 if key == "plan" else float(self._z_stretch() or 1.0)
@@ -12868,6 +13508,7 @@ class ARSYSDock(QMainWindow):
         padded = L._pad_rect(
             QgsRectangle(float(x0), float(y0), float(x1), float(y1))
         )
+        padded = self._union_rect_with_structures(pane, padded, visible_only=False)
         return self._snap_pane_extent(pane, padded)
 
     def _pane_home_key(self, pane):
@@ -12945,11 +13586,13 @@ class ARSYSDock(QMainWindow):
             return ext
         fit_from = self._pane_fit_layers(pane)
         ext = L.padded_data_extent(fit_from)
+        if ext is None or ext.isEmpty():
+            ext = L.padded_data_extent(
+                [lyr for lyr in (fit_from or []) if lyr is not None] or []
+            )
         if ext is not None and not ext.isEmpty():
-            return ext
-        return L.padded_data_extent(
-            [lyr for lyr in (fit_from or []) if lyr is not None] or []
-        )
+            ext = self._union_rect_with_structures(pane, ext, visible_only=True)
+        return ext
 
     def _fit_filtered_views(self):
         """Adaptive On: zoom every pane to the filtered cloud (whole metres)."""
@@ -14171,7 +14814,8 @@ class ARSYSDock(QMainWindow):
         else:
             pad_h = max(0.05, 0.02 * (h1 - h0 or 1.0))
             pad_v = max(0.05, 0.02 * (v1 - v0 or 1.0))
-        return QgsRectangle(h0 - pad_h, v0 - pad_v, h1 + pad_h, v1 + pad_v)
+        rect = QgsRectangle(h0 - pad_h, v0 - pad_v, h1 + pad_h, v1 + pad_v)
+        return self._union_rect_with_structures(pane, rect, visible_only=True)
 
     def _cloud_pane_extent_hv(self, pane, mode="plan"):
         """Visible plot → (h0,h1,v0,v1) in **data** cloud space (unflipped).
@@ -14386,7 +15030,7 @@ class ARSYSDock(QMainWindow):
                             plan_lod, cloud, idxs, group_field=gfield
                         )
                         self._style_cloud_marker_layer(plan_lod)
-                        lod_n = max(lod_n, int(len(idxs)))
+                        lod_n = max(lod_n, len(idxs))
                     else:
                         PC.fill_plan_layer(
                             plan_lod, cloud, [], group_field=gfield
@@ -14402,7 +15046,7 @@ class ARSYSDock(QMainWindow):
                         group_field=gfield,
                     )
                     self._style_cloud_marker_layer(self.long_layer)
-                    lod_n = max(lod_n, int(len(idxs)))
+                    lod_n = max(lod_n, len(idxs))
                 else:
                     PC.fill_section_layer(
                         self.long_layer,
@@ -14423,7 +15067,7 @@ class ARSYSDock(QMainWindow):
                         group_field=gfield,
                     )
                     self._style_cloud_marker_layer(self.trans_layer)
-                    lod_n = max(lod_n, int(len(idxs)))
+                    lod_n = max(lod_n, len(idxs))
                 else:
                     PC.fill_section_layer(
                         self.trans_layer,
@@ -15136,7 +15780,7 @@ class ARSYSDock(QMainWindow):
     def _find_attr_values(self, attrs):
         values = []
         for v in (attrs or {}).values():
-            if v is None:
+            if v is None or _is_qgis_null(v):
                 continue
             s = str(v).strip()
             if s:
@@ -15311,7 +15955,6 @@ class ARSYSDock(QMainWindow):
         lim = int(limit or PC.FIND_MAX_HITS)
         idxs = cloud.find_matches(mask, tokens, match_or=match_or, limit=lim)
         hits = []
-        gfield = self.group_field or "material"
         for i in idxs:
             i = int(i)
             attrs = self._attrs_for_cloud_index(i)
@@ -17525,7 +18168,7 @@ class ARSYSDock(QMainWindow):
         if span <= 0.0 or delta <= 0.0 or not math.isfinite(delta):
             return
         n_ideal = span / delta
-        n = D._class_count(int(round(n_ideal)))
+        n = D._class_count(round(n_ideal))
         self._dens_step_syncing = True
         levels.blockSignals(True)
         levels.setValue(n)

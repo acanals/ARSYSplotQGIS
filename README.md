@@ -74,7 +74,7 @@ Plugin feedback (errors, warnings, success/info) appears only on the **Resources
    - Mouse wheel: zoom in/out.
    - Mouse drag: pan.
    - **Zoom**: open an enlarged view.
-   - **Reset**: restore the initial settings.
+   - **Reset**: restart the plugin and load the current data again, after a warning.
 6. Optionally, open **Options → Density** to generate a heatmap from the filtered points (entering Density hides point/vector symbols; global Draw stays unchanged until you pick Points / Vectors / …).
 7. Optionally, open **Options → Refits**, load ``data/sample.refits`` (or your own ``*.refits``), and project remounting chains on plan, sections and 3D.
 8. Optionally, open **Options → Profile**, pick A then B on Plan, and inspect LONG/TRANS.
@@ -353,14 +353,12 @@ The renderer is based on **Qt painting**. It does not initialise or use the QGIS
 
 ### Reset
 
-**Reset** restores the initial display settings for the loaded dataset:
+**Reset** returns the plugin to its start and loads the current data again.
 
-- All groups enabled.
-- Full XYZ range.
-- Default point and arrow sizes.
-- Draw → Points; Adaptive frame off.
-- Re-fit zoom on the three main canvases (and open Zoom / 3D windows).
-- Density settings and Dark/Light are left unchanged.
+- A warning asks first, because session work is lost.
+- Large Far tables are read again from the original file or layer.
+- Dark / Light, language and window size stay.
+- Filter Reset and Stretch Z Reset keep their own narrower jobs.
 
 ---
 

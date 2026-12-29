@@ -25,6 +25,8 @@ continuous wall as one ``area``, write outer ring (closed), then inner ring
 
 Plan: lines/curves + areas (footprint only). LONG/TRANS: lines/curves + area
 cuts; optional ``zmin``/``zmax`` extrude in section and 3D. Never KDE.
+Distant structures on the same site metres are allowed; when Structures
+are On, the site frame (Fit / XYZ bars) unions them with the point cloud.
 
 Style architecture: file seeds → session overrides → globals; ``Black`` is a
 view toggle applied at paint time, not stored in the file seed. Explicit
@@ -1090,6 +1092,54 @@ def records_xy_span(records):
     return (xmin, xmax, ymin, ymax)
 
 
+def records_xyz_extent(records):
+    """XYZ bounds of structure vertices, including optional ``zmin``/``zmax``."""
+    xmin = xmax = ymin = ymax = zmin = zmax = None
+    for rec in records or []:
+        for pt in rec.get('points') or []:
+            try:
+                x, y = float(pt[0]), float(pt[1])
+                z = float(pt[2]) if len(pt) > 2 else 0.0
+            except (TypeError, ValueError, IndexError):
+                continue
+            xmin = x if xmin is None else min(xmin, x)
+            xmax = x if xmax is None else max(xmax, x)
+            ymin = y if ymin is None else min(ymin, y)
+            ymax = y if ymax is None else max(ymax, y)
+            zmin = z if zmin is None else min(zmin, z)
+            zmax = z if zmax is None else max(zmax, z)
+        extruded = extrusion_z_extent(rec)
+        if extruded is not None:
+            zmin = extruded[0] if zmin is None else min(zmin, extruded[0])
+            zmax = extruded[1] if zmax is None else max(zmax, extruded[1])
+    if xmin is None:
+        return None
+    return {
+        'x': (xmin, xmax),
+        'y': (ymin, ymax),
+        'z': (zmin, zmax),
+    }
+
+
+def union_xyz_extent(first, second):
+    """Union of two ``{x,y,z: (lo, hi)}`` dicts. Missing side is ignored."""
+    if not first:
+        return dict(second) if second else None
+    if not second:
+        return dict(first)
+    out = {}
+    for axis in ('x', 'y', 'z'):
+        a = first.get(axis)
+        b = second.get(axis)
+        if a and b:
+            out[axis] = (min(float(a[0]), float(b[0])), max(float(a[1]), float(b[1])))
+        elif a:
+            out[axis] = (float(a[0]), float(a[1]))
+        elif b:
+            out[axis] = (float(b[0]), float(b[1]))
+    return out or None
+
+
 def count_vertices_in_xy_box(records, xmin, xmax, ymin, ymax):
     n = 0
     for rec in records or []:
@@ -1103,8 +1153,50 @@ def count_vertices_in_xy_box(records, xmin, xmax, ymin, ymax):
     return n
 
 
+def _xy_looks_local(x0, x1, y0, y1):
+    return max(abs(x0), abs(x1), abs(y0), abs(y1)) < 10000.0
+
+
+def _xy_looks_projected(x0, x1, y0, y1):
+    return max(abs(x0), abs(x1), abs(y0), abs(y1)) > 100000.0
+
+
+def grid_mismatch_issue(records, source_xyz):
+    """Reject a file whose XY magnitudes cannot belong to the point grid.
+
+    Distant structures on the same site metres are allowed. A local cloud
+    paired with projected easting/northing (or the reverse) is not.
+    """
+    span = records_xy_span(records)
+    if span is None or not source_xyz:
+        return None
+    sx = source_xyz.get('x')
+    sy = source_xyz.get('y')
+    if not sx or not sy or len(sx) < 2 or len(sy) < 2:
+        return None
+    sx0, sx1 = float(sx[0]), float(sx[1])
+    sy0, sy1 = float(sy[0]), float(sy[1])
+    tx0, tx1, ty0, ty1 = span
+    pts_local = _xy_looks_local(sx0, sx1, sy0, sy1)
+    pts_proj = _xy_looks_projected(sx0, sx1, sy0, sy1)
+    st_local = _xy_looks_local(tx0, tx1, ty0, ty1)
+    st_proj = _xy_looks_projected(tx0, tx1, ty0, ty1)
+    if (pts_local and st_proj) or (pts_proj and st_local):
+        return (
+            "Structure coordinates do not match the loaded excavation points.\n\n"
+            "The `.structures` file must use the same site grid and metric "
+            "coordinates as the point cloud.\n\n"
+            "The file was not loaded."
+        )
+    return None
+
+
 def xy_alignment_issue(records, source_xyz):
-    """Return a short English warning if structures sit outside the point cloud."""
+    """Warn when no structure vertex overlaps the point-cloud neighbourhood.
+
+    Distant structures on the same metric grid are allowed; this is no longer
+    a load rejection.
+    """
     span = records_xy_span(records)
     if span is None or not source_xyz:
         return None
@@ -1131,13 +1223,15 @@ def xy_alignment_issue(records, source_xyz):
     pad_y = max(2.0, 0.25 * (sy1 - sy0))
     box = (sx0 - pad_x, sx1 + pad_x, sy0 - pad_y, sy1 + pad_y)
     inside = count_vertices_in_xy_box(records, *box)
-    if inside > 0:
+    total = 0
+    for rec in records or []:
+        total += len(rec.get('points') or [])
+    if total <= 0 or inside >= total:
         return None
     return (
-        "Structure coordinates do not match the loaded excavation points.\n\n"
-        "The `.structures` file must use the same site grid and metric "
-        "coordinates as the point cloud.\n\n"
-        "The file was not loaded."
+        "Some structures lie outside the excavation point cloud. "
+        "They are loaded because they use the same metric grid; "
+        "the drawing frame will include them."
     )
 
 

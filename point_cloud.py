@@ -1416,6 +1416,14 @@ def _find_cell_text(value):
         return ""
     if isinstance(value, float) and math.isnan(value):
         return ""
+    with suppress(Exception):
+        from qgis.core import NULL
+
+        if value is not None and (value is NULL or value == NULL):
+            return ""
+    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+        if hasattr(value, "isNull") and value.isNull():
+            return ""
     return str(value).strip()
 
 
