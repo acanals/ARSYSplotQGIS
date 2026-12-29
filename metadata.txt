@@ -80,6 +80,7 @@ tags=archaeology,archaeostratigraphy,excavation,stratigraphy,heatmap,kde,isoline
 changelog=1.0.0
     - First 1.0 public release
     - Write GPKG / Read GPKG: portable workspace GeoPackage with session, refits and structures
+    - Read GPKG of tables with 40 000 or more points uses the same lean load as Import / Layer
     - Structures: load, style, edit and extrude *.structures on plan, sections and 3D
     - Plan Flip X / Flip Y (Z never flipped)
     - Large tables: point store, lean load, Far/Near LOD and Full fidelity

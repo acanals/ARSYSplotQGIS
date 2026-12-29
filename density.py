@@ -254,7 +254,7 @@ def make_ramp(scheme='viridis', invert=False):
     stops = list(scheme_stops(scheme))
     if invert:
         stops = sorted(
-            ((1.0 - float(t), r, g, b) for t, r, g, b in stops),
+            ((1.0 - float(pos), r, g, b) for pos, r, g, b in stops),
             key=lambda s: s[0],
         )
     c0 = QColor(stops[0][1], stops[0][2], stops[0][3])
@@ -263,8 +263,8 @@ def make_ramp(scheme='viridis', invert=False):
     extra = []
     with suppress(AttributeError, RuntimeError, TypeError, ValueError):
         from qgis.core import QgsGradientStop
-        for t, r, g, b in stops[1:-1]:
-            extra.append(QgsGradientStop(float(t), QColor(r, g, b)))
+        for pos, r, g, b in stops[1:-1]:
+            extra.append(QgsGradientStop(float(pos), QColor(r, g, b)))
         if extra:
             ramp.setStops(extra)
     return ramp

@@ -31,6 +31,19 @@ META_FORMAT = "format_version"
 META_SESSION = "session"
 META_REFITS = "refits_text"
 META_STRUCTURES = "structures_text"
+# Literal SQL only: SQLite cannot bind table names, and Bandit B608 flags
+# string-built queries even when the identifier is a fixed constant.
+_SQL_META_EXISTS = (
+    "SELECT name FROM sqlite_master WHERE type='table' AND name=?"
+)
+_SQL_CREATE_META = (
+    "CREATE TABLE IF NOT EXISTS arsys_meta ("
+    "key TEXT PRIMARY KEY NOT NULL, value TEXT)"
+)
+_SQL_UPSERT_META = (
+    "INSERT OR REPLACE INTO arsys_meta (key, value) VALUES (?, ?)"
+)
+_SQL_SELECT_META = "SELECT key, value FROM arsys_meta"
 
 
 class WorkspaceGpkgError(ValueError):
@@ -146,10 +159,7 @@ def _write_vector_layer(layer, path, layer_name, overwrite_file):
 def _write_meta_table(path, session, refits_text="", structures_text=""):
     conn = sqlite3.connect(path)
     try:
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS %s ("
-            "key TEXT PRIMARY KEY NOT NULL, value TEXT)" % META_TABLE
-        )
+        conn.execute(_SQL_CREATE_META)
         rows = [
             (META_FORMAT, str(FORMAT_VERSION)),
             (META_SESSION, json.dumps(session or {}, ensure_ascii=False)),
@@ -158,10 +168,7 @@ def _write_meta_table(path, session, refits_text="", structures_text=""):
             rows.append((META_REFITS, refits_text))
         if structures_text:
             rows.append((META_STRUCTURES, structures_text))
-        conn.executemany(
-            "INSERT OR REPLACE INTO %s (key, value) VALUES (?, ?)" % META_TABLE,
-            rows,
-        )
+        conn.executemany(_SQL_UPSERT_META, rows)
         conn.commit()
     except sqlite3.Error as exc:
         raise WorkspaceGpkgError("could not write meta table: %s" % exc) from exc
@@ -228,13 +235,10 @@ def _read_meta_table(path):
         raise WorkspaceGpkgError("file not found")
     conn = sqlite3.connect(path)
     try:
-        cur = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
-            (META_TABLE,),
-        )
+        cur = conn.execute(_SQL_META_EXISTS, (META_TABLE,))
         if cur.fetchone() is None:
             return {}
-        rows = conn.execute("SELECT key, value FROM %s" % META_TABLE).fetchall()
+        rows = conn.execute(_SQL_SELECT_META).fetchall()
     except sqlite3.Error as exc:
         raise WorkspaceGpkgError("could not read meta table: %s" % exc) from exc
     finally:

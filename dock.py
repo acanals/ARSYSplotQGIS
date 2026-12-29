@@ -4,6 +4,7 @@ import csv
 import math
 import os
 import re
+import secrets
 from contextlib import contextmanager, suppress
 from typing import ClassVar
 
@@ -5780,6 +5781,43 @@ class ARSYSDock(QMainWindow):
             title=t("title.gpkg"),
         )
 
+    def _attach_workspace_gpkg_points(self, points_src, path, session=None):
+        """Attach GPKG points. Large tables use a lean shell plus PointCloudStore.
+
+        The OGR ``points`` layer stays as ``_source_backend`` for Find, reindex,
+        and To QGIS / Write GPKG materialize.
+        """
+        label = os.path.basename(path)
+        n_est = 0
+        with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+            n_est = int(points_src.featureCount() or 0)
+        session = session if isinstance(session, dict) else {}
+        if PC.wants_lean_load(n_est):
+            groups = session.get("groups") if isinstance(session.get("groups"), dict) else {}
+            gfield = str((groups or {}).get("field") or "").strip()
+            if not gfield:
+                gfield = L.guess_group_field(points_src)
+            cloud = PC.PointCloudStore.from_layer(points_src, gfield)
+            if cloud is None or int(getattr(cloud, "n", 0) or 0) < 1:
+                raise ValueError(t("layer.no_plottable"))
+            shell = L.make_lean_source_shell(
+                points_src, extent=cloud.extent(), name=label
+            )
+            L.keep_private(shell)
+            shell.setCustomProperty("arsysplotqgis_file", path)
+            with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                points_src.setCustomProperty("arsysplotqgis", "gpkg_backend")
+                points_src.setCustomProperty("arsysplotqgis_file", path)
+            self._attach_source(
+                shell, label, cloud=cloud, backend=points_src
+            )
+            return shell, 0
+        clone, skipped = L.clone_as_private_source(points_src, name=label)
+        L.keep_private(clone)
+        clone.setCustomProperty("arsysplotqgis_file", path)
+        self._attach_source(clone, label)
+        return clone, skipped
+
     def read_workspace_gpkg(self):
         """Load a workspace GeoPackage written by Write GPKG."""
         path, _filt = QFileDialog.getOpenFileName(
@@ -5792,18 +5830,15 @@ class ARSYSDock(QMainWindow):
             return
         temps = []
         skipped = 0
-        clone = None
+        attached = None
         try:
             with _qgis_busy(t("busy.reading_gpkg")):
                 points_src, session, extras = WG.read_workspace_gpkg(path)
                 session, temps = WG.prepare_session_overlays(session, extras)
                 self._session_restore = dict(session) if session else {}
-                clone, skipped = L.clone_as_private_source(
-                    points_src, name=os.path.basename(path)
+                attached, skipped = self._attach_workspace_gpkg_points(
+                    points_src, path, session
                 )
-                L.keep_private(clone)
-                clone.setCustomProperty("arsysplotqgis_file", path)
-                self._attach_source(clone, os.path.basename(path))
                 session = self._session_restore
                 self._session_restore = None
                 if session:
@@ -5826,9 +5861,9 @@ class ARSYSDock(QMainWindow):
                         os.unlink(tmp)
         extra = f" ({skipped} rows skipped)" if skipped else ""
         n_pts = int(getattr(self, "_source_point_total", 0) or 0)
-        if not n_pts and clone is not None:
+        if not n_pts and attached is not None:
             with suppress(AttributeError, RuntimeError, TypeError, ValueError):
-                n_pts = int(clone.featureCount() or 0)
+                n_pts = int(attached.featureCount() or 0)
         self.notify(
             t("gpkg.loaded", n=fmt_int(n_pts), extra=extra),
             level="success",
@@ -12936,12 +12971,7 @@ class ARSYSDock(QMainWindow):
         if kind == "gpkg":
             path = recipe["path"]
             points_src, _session, _extras = WG.read_workspace_gpkg(path)
-            clone, _skipped = L.clone_as_private_source(
-                points_src, name=os.path.basename(path)
-            )
-            L.keep_private(clone)
-            clone.setCustomProperty("arsysplotqgis_file", path)
-            self._attach_source(clone, os.path.basename(path))
+            self._attach_workspace_gpkg_points(points_src, path)
             return
         if kind == "file":
             mapping = dict(recipe.get("mapping") or {})
@@ -13868,7 +13898,9 @@ class ARSYSDock(QMainWindow):
     def _quadre_formatters_from_data(self):
         """Archeo formatters from source features, or lean store ``quadre``."""
         fmt = None
-        if self.source is not None and int(self.source.featureCount() or 0) > 0:
+        # Lean shells have no features; sample the layer only when it holds rows.
+        # ``featureCount()`` on a Group-filtered memory source can abort QGIS.
+        if self.source is not None and not self._is_lean_source():
             with suppress(AttributeError, RuntimeError, TypeError, ValueError):
                 fmt = QG.formatters_from_layer(self.source)
         if fmt is None and getattr(self, "_point_cloud", None) is not None:
@@ -16166,9 +16198,7 @@ class ARSYSDock(QMainWindow):
             return False
         # One representative point from the cell (random among hits).
         try:
-            import random
-
-            i = int(random.choice(list(idxs)))
+            i = int(secrets.choice(list(idxs)))
         except (TypeError, ValueError, IndexError):
             i = int(idxs[0])
         fid = int(cloud.fids[i]) if cloud.fids is not None else i

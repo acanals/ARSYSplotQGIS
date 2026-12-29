@@ -251,7 +251,7 @@ Every load builds a **`PointCloudStore`** (`point_cloud.py`): XYZ / Group filter
 
 ``CLOUD_THRESHOLD`` (**40 000**) is **not** a separate product mode. It only gates:
 
-- **Lean load** — Import / Use selected layer above the threshold keep a private **shell** (schema / CRS) instead of cloning every attribute. **To QGIS** materialises a full table from the backend layer or by re-reading the import file.
+- **Lean load** — Import / Use selected layer / Read GPKG above the threshold keep a private **shell** (schema / CRS) instead of cloning every attribute. **To QGIS** materialises a full table from the backend layer or by re-reading the import file or GeoPackage.
 - **Far count-raster** — when more than **15 000** filtered points remain, overview / Fit uses a count raster; markers appear after a moderate zoom (~**75%** of data span) or when ≤ 15 000 points remain in frame (LOD sample capped at 15 000).
 
 Below the threshold the same store pipeline runs with **near markers** for the full filter mask (no count raster). **Vectors / Size / Profile / 3D** use the store (P2→P3 and optional Size dims indexed at load); lean shells no longer leave those features empty.

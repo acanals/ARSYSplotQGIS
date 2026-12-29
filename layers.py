@@ -3277,7 +3277,6 @@ def rebuild_size_plan_from_store(cloud, indices, dest, group_field='material'):
             gg = float(cloud.size_gruix[i])
         except (TypeError, ValueError, IndexError):
             continue
-        import math
         if not all(math.isfinite(v) and v > 0 for v in (ll, aa, gg)):
             continue
         x, y, z = float(cloud.x[i]), float(cloud.y[i]), float(cloud.z[i])
